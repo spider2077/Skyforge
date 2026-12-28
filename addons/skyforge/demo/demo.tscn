@@ -5,7 +5,7 @@
 [ext_resource type="Shader" path="res://addons/skyforge/shaders/skyforge_ground_example.gdshader" id="3_ground"]
 
 [sub_resource type="PlaneMesh" id="PlaneMesh_ground"]
-size = Vector2(2000, 2000)
+size = Vector2(40000, 40000)
 
 [sub_resource type="ShaderMaterial" id="Material_ground"]
 shader = ExtResource("3_ground")

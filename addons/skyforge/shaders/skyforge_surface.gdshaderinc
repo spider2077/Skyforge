@@ -17,8 +17,12 @@ global uniform vec4 skyforge_wind;
 global uniform float skyforge_wetness;
 global uniform float skyforge_snow;
 
+// A hash without sin(): sin of large world coordinates loses precision on
+// the GPU and shows as square blocks far from the origin (Hoskins' hash12).
 float _sf_hash(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+	vec3 q = fract(vec3(p.xyx) * 0.1031);
+	q += dot(q, q.yzx + 33.33);
+	return fract((q.x + q.y) * q.z);
 }
 
 float _sf_noise(vec2 p) {

@@ -104,6 +104,10 @@ const GLOBAL_SNOW := &"skyforge_snow"
 ## The sun and moon lights to drive; empty makes them.
 @export var sun: DirectionalLight3D
 @export var moon: DirectionalLight3D
+## A camera jump: moving further than this in one frame (metres) or turning
+## more than this (degrees) counts as a cut; see camera_cut().
+@export var cut_distance := 25.0
+@export var cut_angle_deg := 35.0
 ## The camera the rain, snow and dust follow; empty is the viewport's camera.
 @export var camera: Camera3D
 
@@ -139,6 +143,11 @@ var _wind_time := 0.0
 var _gust_noise := FastNoiseLite.new()
 var _map_image: Image
 var _flash := 0.0
+var _thick_air := 0.0
+## Frames left with the volumetric fog's history turned off, after a cut.
+var _cut_frames := 0
+var _last_camera_position := Vector3.INF
+var _last_camera_forward := Vector3.ZERO
 var _flash_direction := Vector3(0, 0.5, -1)
 var _built := false
 ## The sky model on the CPU (sun color, sky radiance); see SkyforgeAtmosphere.
@@ -182,6 +191,9 @@ func _process(delta: float) -> void:
 	apply()
 	_flash = move_toward(_flash, 0.0, delta * 6.0)
 	_follow_camera()
+	_watch_for_cut()
+	_set_fog_history()
+	_cut_frames = maxi(_cut_frames - 1, 0)
 
 
 ## Sets light, sky, fog, particles and lamps for the current hours and weather.
@@ -227,6 +239,20 @@ func set_weather_now(preset_name: StringName) -> bool:
 	if precipitation != null:
 		precipitation.clear()
 	return ok
+
+
+## Tells Skyforge the camera has jumped (a teleport, a cut to another view, a
+## respawn, a fast-travel). For some frames the volumetric fog draws without
+## its history from the old view, which in thick fog or snow would otherwise
+## smear blocky shapes for a second or two, and the rain and snow are refilled
+## around the camera. Skyforge also does this by itself when the camera moves
+## more than cut_distance or turns more than cut_angle_deg in one frame.
+func camera_cut(frames: int = 12) -> void:
+	_cut_frames = maxi(_cut_frames, frames)
+	if precipitation != null:
+		precipitation.clear()
+	if _built:
+		_set_fog_history()
 
 
 ## Tells Skyforge whether the camera is inside a building: rain, snow and dust
@@ -561,6 +587,7 @@ func _update_environment(elevation: float, daylight: float, dusk: float, state: 
 	env.fog_light_energy = 1.0 + _flash * 2.0
 	env.fog_sun_scatter = lerpf(0.15, 0.6, state.dust) * daylight * sun_visibility
 	var thick_air := maxf(maxf(state.dust * state.dust, state.fog), maxf(state.rain * 0.6, state.snow))
+	_thick_air = thick_air
 	env.fog_aerial_perspective = lerpf(0.55, 0.0, thick_air)
 	# The fog veils the sky only in fog, dust and snow: in rain the cloud
 	# bases and the rain shafts of the sky shader show through.
@@ -665,6 +692,31 @@ func _follow_camera() -> void:
 		precipitation.follow(at)
 	if dust_particles != null:
 		dust_particles.global_position = at
+
+
+func _watch_for_cut() -> void:
+	var cam := camera if camera != null else (get_viewport().get_camera_3d() if is_inside_tree() else null)
+	if cam == null:
+		return
+	var at := cam.global_position
+	var forward := -cam.global_basis.z
+	if _last_camera_position.is_finite():
+		var moved := at.distance_to(_last_camera_position) > cut_distance
+		var turned := forward.dot(_last_camera_forward) < cos(deg_to_rad(cut_angle_deg))
+		if moved or turned:
+			camera_cut()
+	_last_camera_position = at
+	_last_camera_forward = forward
+
+
+## The volumetric fog's temporal history: off for a few frames after a cut,
+## and lighter in thick weather, where a stale history shows most.
+func _set_fog_history() -> void:
+	var env := environment
+	if env == null:
+		return
+	env.volumetric_fog_temporal_reprojection_enabled = _cut_frames == 0
+	env.volumetric_fog_temporal_reprojection_amount = lerpf(0.9, 0.75, _thick_air)
 
 
 func _camera_position() -> Vector3:

@@ -15,6 +15,19 @@ Everything is made in code: **no textures, no models, no sound files.**
 > and documentation were written by Claude Opus in Claude Code, directed and
 > reviewed by the project's maintainer.
 
+![Cumulus at golden hour](docs/screenshots/skyforge-01-golden-hour.jpg)
+
+| | |
+|---|---|
+| ![A double rainbow as the rain passes](docs/screenshots/skyforge-05-rainbow-after-rain.jpg) | ![Thunderstorm with rain and a wet ground](docs/screenshots/skyforge-08-thunderstorm.jpg) |
+| ![A fair afternoon with cirrus](docs/screenshots/skyforge-02-fair-afternoon.jpg) | ![Sunrise through the morning haze](docs/screenshots/skyforge-04-sunrise.jpg) |
+| ![The 22° ice halo in a high veil](docs/screenshots/skyforge-06-ice-halo.jpg) | ![An overcast deck](docs/screenshots/skyforge-07-overcast.jpg) |
+| ![A dust storm](docs/screenshots/skyforge-09-dust-storm.jpg) | ![Light snow and fresh snow cover](docs/screenshots/skyforge-10-light-snow.jpg) |
+| ![A field of cumulus near the sun](docs/screenshots/skyforge-03-cumulus-field.jpg) | ![Stars and the Milky Way](docs/screenshots/skyforge-11-night-sky.jpg) |
+
+All shots come from the demo scene in this repository: only Skyforge and a
+plain ground, at ULTRA quality, 1920×1080.
+
 ## Try it
 
 Open this folder in **Godot 4.8** or later and press Play: the demo scene runs.

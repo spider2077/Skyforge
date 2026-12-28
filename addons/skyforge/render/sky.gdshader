@@ -227,7 +227,7 @@ float sun_shafts(vec3 camera, vec3 eye, vec3 s) {
 			break;
 		}
 		// Haze lies low: its density falls off over about 1.2 km.
-		float w = exp(-max(wp.y, 0.0) / 1200.0) * (1.0 + t / 20000.0);
+		float w = exp(-max(wp.y, 0.0) / 1200.0);
 		lit += cloud_shadow(wp, s) * w;
 		weight += w;
 	}
@@ -284,6 +284,10 @@ vec3 clear_sky(vec3 eye, vec3 sun, vec3 moon, vec3 camera, bool shafts, int step
 			// Most of the sky's light near the horizon and towards the sun comes
 			// from the low haze, so its shadows show there most.
 			float share = 0.45 * mix(0.4, 1.0, smoothstep(0.0, 1.0, dot(eye, sun))) * (1.0 - smoothstep(0.1, 0.5, eye.y));
+			// Not in the last degrees above the horizon: there the ray runs
+			// tens of km through the haze and the far cloud shadows show as
+			// hard blocks.
+			share *= smoothstep(0.0, 0.05, eye.y);
 			by_sun *= mix(1.0, sun_shafts(camera, eye, sun), share);
 		}
 		sky += by_sun;
@@ -441,6 +445,9 @@ vec4 march_clouds(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color, float
 			break;
 		}
 		vec3 p = origin + eye * t;
+		// The earth curves away: far cloud sits lower, and far storm bases
+		// sink below the horizon instead of standing on it.
+		p.y += t * t * (0.5 / PLANET_R);
 		if (step_len > fine_len) {
 			// Coarse: a cheap look; on a hit, step back and go fine.
 			if (cloud_density_at(p, false, layer) > 0.0) {
@@ -508,9 +515,14 @@ vec4 march_clouds(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color, float
 	float alpha = 1.0 - transmittance;
 	// Aerial perspective: distant clouds sink into the air before them.
 	float distance = first_hit > 0.0 ? first_hit : t0;
-	float air = (1.0 - exp(-distance * (1.0 + 2.0 * haze) / 70000.0)) * 0.85;
-	light = mix(light, sky_horizon * alpha, air);
+	// The air before them hides them into the sky that lies behind (at sunset
+	// the glow, not one horizon colour), so they fade out, never darken.
+	float air = 1.0 - exp(-distance * (1.0 + 2.0 * haze) / 60000.0);
+	light = mix(light, sky_horizon * alpha, air * 0.35) * (1.0 - air * 0.75);
+	alpha *= 1.0 - air * 0.75;
 	float fade = 1.0 - smoothstep(t_end * 0.7, t_end, distance);
+	// Right at the horizon the cloud fades into the low haze, with no edge.
+	fade *= smoothstep(0.01, 0.04, eye.y);
 	return vec4(light * fade, alpha * fade);
 }
 
@@ -589,6 +601,7 @@ vec4 rain_shafts(vec3 origin, vec3 eye, vec3 light_color, float jitter) {
 		float f = (float(i) + jitter) / float(STEPS);
 		float t = near * pow(far / near, f);
 		vec3 p = origin + eye * t;
+		p.y += t * t * (0.5 / PLANET_R);
 		if (p.y > cloud_bottom) {
 			break;
 		}
@@ -602,10 +615,12 @@ vec4 rain_shafts(vec3 origin, vec3 eye, vec3 light_color, float jitter) {
 		float density = shaft * rain;
 		// Every storm tower rains from its base, wherever the weather is.
 		float under_tower = tower_density(vec3(q.x, 0.0, q.z), cloud_bottom + 300.0, 0.5);
-		density = max(density, under_tower * 0.9);
+		density = max(density, smoothstep(0.0, 0.7, under_tower) * 0.9);
 		density *= mix(0.6, 1.0, streak) * 0.00012;
-		// Thinner near the ground as it falls, softer near the base.
-		density *= smoothstep(0.0, 300.0, cloud_bottom - p.y);
+		// Soft where it leaves the cloud base, and lost in the haze far off:
+		// no hard-edged curtains standing on the horizon.
+		density *= smoothstep(0.0, 900.0, cloud_bottom - p.y);
+		density *= exp(-t * (1.0 + haze) / 30000.0);
 		float step_len = t * (pow(far / near, 1.0 / float(STEPS)) - 1.0);
 		float absorb = exp(-density * step_len);
 		light += transmittance * veil * (1.0 - absorb);

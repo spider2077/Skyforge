@@ -62,6 +62,27 @@ func run_test() -> Array:
 	await get_tree().process_frame
 	_expect(sky.precipitation.snow.emitting, "the snow preset has no snow")
 
+	# A camera jump: the fog draws without its old history for some frames,
+	# then takes it up again; a teleport of the camera is caught by itself.
+	var cam := Camera3D.new()
+	add_child(cam)
+	cam.current = true
+	sky.camera = cam
+	for i in 15:
+		await get_tree().process_frame
+	_expect(sky.environment.volumetric_fog_temporal_reprojection_enabled, "the fog history is off with no cut")
+	cam.global_position += Vector3(500, 0, 0)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_expect(not sky.environment.volumetric_fog_temporal_reprojection_enabled, "a camera jump kept the old fog history")
+	for i in 15:
+		await get_tree().process_frame
+	_expect(sky.environment.volumetric_fog_temporal_reprojection_enabled, "the fog history did not come back after a cut")
+	sky.camera_cut()
+	_expect(not sky.environment.volumetric_fog_temporal_reprojection_enabled, "camera_cut() kept the old fog history")
+	sky.camera = null
+	cam.queue_free()
+
 	for i in 600:
 		if sky.audio.ready_to_play:
 			break

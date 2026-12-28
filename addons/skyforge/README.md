@@ -124,6 +124,12 @@ func _on_entered_building() -> void:
     sky.set_indoors(true)
 ```
 
+- `camera_cut()`: call it after a teleport, a cut to another view or a
+  respawn. For a few frames the volumetric fog draws without its history from
+  the old view, which in thick fog or snow would smear blocky shapes for a
+  second or two, and the rain and snow refill around the camera. Skyforge
+  also calls it by itself when the camera moves more than `cut_distance`
+  (25 m) or turns more than `cut_angle_deg` (35°) in one frame.
 - `hours`: game hours since midnight of day 0. `36.5` is 12:30 on day 1.
 - `set_weather(name, blend_hours)` and `set_weather_now(name)`. The names are
   `clear`, `fair`, `windy`, `fog`, `cloudy`, `dust_storm`, `overcast`, `rain`,
