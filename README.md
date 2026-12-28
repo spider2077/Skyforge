@@ -2,9 +2,10 @@
 
 **Procedural sky and weather for Godot 4.** Add one node and you get:
 - a physically based sky;
-- volumetric clouds with storm towers, and cirrus;
-- the sun, the moon and the stars;
-- fog, rain, light to heavy snow, hail, dust storms and lightning;
+- volumetric clouds with storm towers, supercells and cirrus;
+- the sun, the moon, the stars, the Milky Way and the aurora;
+- fog that burns off, rain, light to heavy snow, hail, billowing dust storms
+  and lightning;
 - the sound of the weather.
 
 It works in any kind of game.

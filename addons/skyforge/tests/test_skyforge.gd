@@ -58,6 +58,14 @@ func run_test() -> Array:
 	sky.set_weather_now(&"dust_storm")
 	await get_tree().process_frame
 	_expect(sky.dust_particles.haze.emitting and sky.environment.fog_density > 0.02, "a dust storm has no dust")
+	# Fog in the noon sun has burnt off to a mist; with no burn-off it stays.
+	sky.set_weather_now(&"fog")
+	await get_tree().process_frame
+	var burnt := sky.environment.fog_density
+	sky.fog_burn_off = 0.0
+	sky.apply()
+	_expect(burnt < sky.environment.fog_density * 0.3, "fog in the noon sun is %.4f, %.4f without burn-off" % [burnt, sky.environment.fog_density])
+	sky.fog_burn_off = 1.0
 	sky.set_weather_now(&"snow")
 	await get_tree().process_frame
 	_expect(sky.precipitation.snow.emitting, "the snow preset has no snow")

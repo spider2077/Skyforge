@@ -22,17 +22,87 @@ void fragment() {
 
 const FLAKE_SHADER := """
 shader_type spatial;
-render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled, skip_vertex_transform;
 uniform vec4 tint : source_color = vec4(0.95, 0.96, 1.0, 1.0);
 uniform float light = 1.0;
+// How fast the flakes fly, m/s: their fall and the push of the wind.
+uniform float speed = 1.0;
+// Seconds of flight a flake is seen smeared over, as by a video camera
+// (1/50 s): slow flakes stay round, flakes driven by the wind draw streaks.
+uniform float shutter = 0.02;
+// The light of a long streak against that of the flake it smears: 1 keeps
+// it, as a camera records it; above 1 is a look, streaks that still show in
+// a whiteout.
+uniform float streak_light = 1.5;
+// Closer than this (m) a flake grows no larger on screen. Flakes are drawn
+// several times larger than life so that far ones show; near the eye a real
+// one is small, and one drawn that large would be a soft blob.
+uniform float near_size = 6.0;
+varying float stretch;
+varying float strength;
+varying float crisp;
 void vertex() {
-	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], MODEL_MATRIX[3]);
-	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(vec4(length(MODEL_MATRIX[0].xyz), 0, 0, 0), vec4(0, length(MODEL_MATRIX[1].xyz), 0, 0), vec4(0, 0, length(MODEL_MATRIX[2].xyz), 0), vec4(0, 0, 0, 1));
+	// Each flake flutters round its path as it falls, at its own pace. (Done
+	// here: the particles' turbulence would turn the fall itself aside.)
+	float seed = fract(float(INSTANCE_ID) * 0.6180339);
+	vec3 rate = vec3(0.9 + seed * 0.8, 1.3 + seed, 0.7 + seed * 0.9);
+	vec3 phase = TIME * rate + seed * vec3(40.0, 11.0, 23.0);
+	vec3 swing = vec3(0.16, 0.05, 0.16);
+	vec3 at = MODEL_MATRIX[3].xyz + vec3(sin(phase.x), sin(phase.y), cos(phase.z)) * swing;
+	// Its velocity: along its flight (the particle's y axis is turned to it),
+	// plus the flutter's.
+	vec3 heading = MODEL_MATRIX[1].xyz / max(length(MODEL_MATRIX[1].xyz), 1e-6);
+	vec3 velocity = heading * speed + vec3(cos(phase.x), cos(phase.y), -sin(phase.z)) * swing * rate;
+	// Sizes as in nature: many small flakes, a few big ones.
+	float big = fract(float(INSTANCE_ID) * 0.7548777);
+	float size = abs(VERTEX.x) * 2.0 * length(MODEL_MATRIX[0].xyz) * mix(0.6, 1.5, big * big * big);
+	vec3 centre = (VIEW_MATRIX * vec4(at, 1.0)).xyz;
+	float depth = max(-centre.z, 0.05);
+	// 1 through an orthographic camera, 0 through a perspective one: only
+	// perspective makes near flakes look bigger and slides receding ones
+	// towards the middle of the view.
+	float ortho = PROJECTION_MATRIX[3][3];
+	size *= mix(min(depth / near_size, 1.0), 1.0, ortho);
+	// The streak: how far the flake moves across the view while the shutter
+	// is open. Flying away from the eye it also slides towards the middle of
+	// the view, coming closer out from it.
+	vec3 path = (VIEW_MATRIX * vec4(velocity * shutter, 0.0)).xyz;
+	vec2 across = path.xy + centre.xy * (path.z / depth) * (1.0 - ortho);
+	float travel = length(across);
+	vec2 along = travel > 1e-6 ? across / travel : vec2(0.0, 1.0);
+	float streak = smoothstep(1.0, 4.0, 1.0 + travel / max(size, 1e-6));
+	// A long streak looks thinner than its flake: its light gathers in the
+	// middle.
+	float thin = mix(1.0, 0.5, streak);
+	float width = size * thin;
+	float span = size + travel;
+	// The flake's light, spread over its streak.
+	float shown = min(mix(1.0, streak_light, streak) * size / (thin * max(span, 1e-6)), 1.0);
+	// Never narrower than two pixels, or a flake would twinkle as it moves: a
+	// smaller one is drawn that wide, softer and fainter.
+	float pixel = 2.0 * mix(depth, 1.0, ortho) / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+	shown *= min(width / (2.0 * pixel), 1.0) * min(span / (2.0 * pixel), 1.0);
+	crisp = 0.45 * smoothstep(2.0, 6.0, width / pixel);
+	width = max(width, 2.0 * pixel);
+	span = max(span, 2.0 * pixel);
+	stretch = span / width;
+	// Right at the eye a flake is a blur too near to focus on: it fades out.
+	shown *= smoothstep(0.3, 1.2, depth);
+	strength = shown;
+	// One too faint to see, or a dead particle (scale 0), draws nothing.
+	vec2 corner = sign(VERTEX.xy) * step(0.003, shown);
+	VERTEX = centre + vec3(vec2(-along.y, along.x) * corner.x * width * 0.5 + along * corner.y * span * 0.5, 0.0);
+	NORMAL = vec3(0.0, 0.0, 1.0);
 }
 void fragment() {
-	float d = length(UV * 2.0 - 1.0);
-	ALBEDO = tint.rgb * light;
-	ALPHA = smoothstep(1.0, 0.2, d) * tint.a * COLOR.a;
+	// A round flake, or a streak with round ends: the distance from its
+	// path, 1 at the edge.
+	vec2 p = UV * 2.0 - 1.0;
+	float d = length(vec2(p.x, max(1.0 - (1.0 - abs(p.y)) * stretch, 0.0)));
+	// A flake is a tiny bright scatterer: it catches light from the whole sky,
+	// so it shows white against cloud and dark ground alike.
+	ALBEDO = tint.rgb * light * 1.8;
+	ALPHA = (1.0 - smoothstep(crisp, 1.0, d)) * strength * tint.a * COLOR.a;
 }
 """
 
@@ -68,7 +138,7 @@ var _materials: Array[ShaderMaterial] = []
 func _ready() -> void:
 	var scale: float = [0.3, 0.6, 1.0][clampi(quality, 0, 2)]
 	rain = _make_rain(int(9000 * scale))
-	snow = _make_snow(int(16000 * scale))
+	snow = _make_snow(int(40000 * scale))
 	hail = _make_hail(int(1200 * scale))
 	if quality > 0:
 		splash = _make_splash(int(2500 * scale))
@@ -90,11 +160,16 @@ func update(state: _Preset, wind_direction: Vector3, wind_strength: float, indoo
 	var push := wind_direction * wind_strength
 	_set_amount(rain, 0.0 if indoors else state.rain, push * 9.0, Vector3(0, -24.0, 0))
 	# Snow: the flake count follows the strength, as the light falls off
-	# (light snow 0.3 a quarter of the flakes, heavy all of them). Light snow
+	# (light snow 0.3 a ninth of the flakes, heavy all of them). Light snow
 	# falls in big, slow aggregate flakes; heavy snow in small ones, faster,
 	# driven by the wind.
 	var snowfall := 0.0 if indoors else state.snow
-	_set_amount(snow, pow(snowfall, 1.3), push * lerpf(4.0, 7.0, snowfall), Vector3(0, -lerpf(0.9, 1.5, snowfall), 0))
+	var flake_push := push * lerpf(4.0, 7.0, snowfall)
+	var flake_fall := Vector3(0, -lerpf(0.9, 1.5, snowfall), 0)
+	_set_amount(snow, pow(snowfall, 1.8), flake_push, flake_fall)
+	# The flakes' shader smears each one along its flight at this speed: the
+	# wind drives heavy snow past in streaks.
+	((snow.draw_pass_1 as QuadMesh).material as ShaderMaterial).set_shader_parameter(&"speed", (flake_push + flake_fall).length())
 	var flakes := snow.process_material as ParticleProcessMaterial
 	flakes.scale_min = lerpf(1.1, 0.6, snowfall)
 	flakes.scale_max = lerpf(2.4, 1.4, snowfall)
@@ -191,31 +266,27 @@ func _make_snow(amount: int) -> GPUParticles3D:
 	var process := _process_material(12.0)
 	process.scale_min = 0.6
 	process.scale_max = 1.6
-	process.turbulence_enabled = true
-	process.turbulence_noise_strength = 1.4
-	process.turbulence_noise_scale = 6.0
-	process.turbulence_influence_min = 0.15
-	process.turbulence_influence_max = 0.3
-	return _particles("Snow", amount, 16.0, mesh, process)
+	var particles := _particles("Snow", amount, 16.0, mesh, process)
+	# Each flake's y axis follows its flight: the shader smears it that way.
+	particles.transform_align = GPUParticles3D.TRANSFORM_ALIGN_Y_TO_VELOCITY
+	return particles
 
 
 func _make_hail(amount: int) -> GPUParticles3D:
-	var mesh := SphereMesh.new()
-	mesh.radius = 0.008
-	mesh.height = 0.016
-	mesh.radial_segments = 6
-	mesh.rings = 3
-	var material := StandardMaterial3D.new()
-	material.albedo_color = Color(0.88, 0.91, 0.95)
-	material.roughness = 0.3
-	mesh.material = material
+	# Hailstones fall at some 20 m/s: the eye and a camera see short white
+	# streaks, brighter and thicker than rain.
+	var mesh := QuadMesh.new()
+	mesh.size = Vector2(0.03, 0.3)
+	mesh.material = _material(RAIN_SHADER, Color(0.95, 0.96, 1.0, 0.9))
 	var process := _process_material(3.0)
 	process.collision_mode = ParticleProcessMaterial.COLLISION_RIGID
 	process.collision_bounce = 0.35
 	process.collision_friction = 0.4
 	process.scale_min = 0.6
 	process.scale_max = 1.6
-	return _particles("Hail", amount, 1.6, mesh, process)
+	var particles := _particles("Hail", amount, 1.6, mesh, process)
+	particles.transform_align = GPUParticles3D.TRANSFORM_ALIGN_Z_BILLBOARD_Y_TO_VELOCITY
+	return particles
 
 
 func _make_splash(amount: int) -> GPUParticles3D:

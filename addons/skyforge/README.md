@@ -22,8 +22,20 @@ rain and thunder are synthesized while the game starts.
 
   The same model runs on the CPU. It colors the sunlight, the fog and the
   ambient light of the clouds, so the sky, the light and the haze agree at
-  every hour. At night: twinkling stars, a Milky Way with dust lanes, and a
-  moon with its real phase, maria and limb.
+  every hour. Twilight light grazes the earth through hundreds of
+  kilometres of ozone, which gives the blue hour its blue and violet.
+- **Night sky:** the stars and the Milky Way turn about the celestial pole
+  for your latitude, once a sidereal day, and the night sky shifts with the
+  seasons. The bright stars come out in nautical twilight, the Milky Way only
+  in full dark: a band of star clouds, warm and wide at the galactic centre,
+  cut by the Great Rift and dark dust filaments, its star clouds grainy with
+  faint stars. The moon has its real phase, maria and limb. Clouds hide the
+  stars, the moon and the sun as far as they are thick, so a star never
+  shines through a cloud, and thin cloud before the sun or the moon glows in
+  a bright aureole.
+- **Aurora:** set `aurora` (0 to 1) for curtains 90 to 350 km up, folding
+  and drifting: green at their sharp foot, red high up, fine rays along the
+  field lines. They light the land green.
 - **Sun and moon:** real astronomy for any latitude and day of the year.
   Seasons change the day length and the sun's height. The moon has a
   29.5-day cycle. The scene's lights follow, and only one of them casts
@@ -33,41 +45,66 @@ rain and thunder are synthesized while the game starts.
   - flat bases, towers leaning downwind, and anvils on storm cloud;
   - light: Beer's law along a cone of samples, multiple scattering in three
     octaves, a two-lobe phase for silver linings, sky and ground ambient;
-  - aerial perspective in the distance.
+  - aerial perspective in the distance. Broken, overcast and storm cloud runs
+    on to the layer's own horizon over the curving earth (some 240 km), where
+    the far clouds crowd into a band that sinks into the haze. Fair-weather
+    cumulus fade out by some 45 km, above a hazy strip of clear sky along the
+    horizon, in which a low sun sets.
 
   They drift and slowly change shape. Shadows dim when a cloud crosses the
   sun. Under thick cover a lumpy stratus deck closes the gaps, and light
   diffused through it makes the underside of overcast and storm cloud uneven:
   thin patches glow, thick ones go dark.
-- **Cirrus:** a thin ice-cloud layer far above, streaked along the wind. It
-  glows near the sun and turns gold at sunset. Each preset has a `cirrus`
+- **Cirrus:** a thin ice-cloud layer some 9 km up, streaked along the wind,
+  the farthest layer, behind every lower cloud. It looks it: fine fibres;
+  translucent ice that adds its light to the blue instead of hiding it;
+  dimmed and warmed by the air towards the horizon; hidden low down by the far
+  cumulus. It is lit by the sun as it is up there, so it glows gold and then
+  pink after the sun has set for the ground. Each preset has a `cirrus`
   value.
-- **Storm towers:** cumulonimbus rising to 13 km out of the layer, with
-  cauliflower turrets, an anvil spread downwind and an overshooting dome,
-  seen out to 100 km on the horizon. Each preset has a `towers` value: a few
+- **Storm towers:** cumulonimbus rising to 13 km out of the layer: a lumpy
+  column of turrets that flares at the top into a wine-glass anvil, fanning
+  far downwind and torn at its edge into fibrous strands, with an
+  overshooting dome; sunlight diffuses in from its top and flanks, so its
+  shadow side is grey and its base, under kilometres of cloud,
+  dark. Seen out to 100 km on the horizon; a closed deck hides them. Each preset has a `towers` value: a few
   far off on a fair monsoon afternoon, a sky full of them in a thunderstorm.
-  Every tower rains from its flat base. The march skips empty air in long
+  Above a `towers` of 0.5 they grow towards supercells, the biggest most:
+  an updraft over 10 km wide, tops to 14 km, an anvil fanning out some 45 km
+  downwind and overhanging upwind, and a broad, flat base reaching downwind
+  over the rain. Every tower rains from its flat base but for its upwind
+  edge, and a supercell from downwind of its dry updraft: a dark shaft in the
+  storm's shadow. High tops show through less air than low cloud as far
+  away. The march skips empty air in long
   steps and takes short ones inside cloud.
 - **Optics:** a rainbow with its fainter, reversed secondary and Alexander's
   dark band, when rain passes and the sun breaks through behind it. In
   cirrostratus veils, the 22° halo and sun dogs beside a low sun.
-- **Crepuscular rays:** cloud shadows in the low haze of the sky, on MEDIUM
-  and up. They show in gaps near the horizon and the sun. Godot's volumetric
-  fog takes no cloud shadows, so rays near the camera are not drawn.
+- **Crepuscular rays:** cloud shadows in the air, on MEDIUM and up. The sky
+  loses the sunlight that the shaded air below the cloud tops would scatter,
+  so shafts of lit haze fan out from a sun behind broken cloud, strongest
+  towards a low sun, and the air before a cloud that hides the sun lies in
+  its shadow. Heaped cloud on the line to the sun hides its disk, even far
+  off where the air makes the cloud look pale; through a flat layer the sun
+  shows as a pale coin. Godot's volumetric fog takes no cloud shadows, so
+  rays near the camera are not drawn.
 - **Rain shafts:** grey curtains hanging from the cloud base in the distance
   wherever it rains, leaning with the wind.
-- **Exposure that adapts:** it follows the light in the scene the way an eye
-  does, but only part of the way, so dusk and storms stay moody.
+- **A photographic look:** the exposure follows the light the way an eye
+  does, but only part of the way, so a grey day stays grey and storms stay
+  moody; at the blue hour it opens far, so the sky glows blue while the land
+  goes dark. AgX tone mapping with contrast and saturation, and a polarizing
+  filter that deepens the blue away from the sun.
 - **Sun shafts:** on HIGH and ULTRA a thin volumetric haze lets the sun throw
   shafts past buildings.
 - **Weather:** twelve presets that blend into each other:
   - clear and fair;
-  - windy, cloudy, overcast and fog;
+  - windy, cloudy, overcast and fog, which burns off as the morning sun climbs;
   - dust storm;
   - rain and thunderstorm;
   - light, moderate and heavy snow, set by visibility as weather reports class
     it: over 1 km, about 500 m, and a whiteout under 200 m. Light snow falls
-    in big slow flakes, heavy snow in small fast ones driven by the wind.
+    in big slow flakes, heavy snow in small fast ones that streak in the wind.
 - **Climates:** a climate decides how often each preset comes, by season, hour
   and temperature. It brings summer afternoon storms and morning fog, and
   never snow in the heat or dust on wet ground. Three come built in: desert,
@@ -77,7 +114,9 @@ rain and thunder are synthesized while the game starts.
   both.
 - **Rain, snow and hail:** GPU particles around the camera, with splashes. A
   height map of the scene above keeps it dry under roofs and awnings.
-- **Dust:** drifting haze and fast grit in the wind, inside a wall of fog.
+- **Dust:** drifting haze and fast grit in the wind, inside a wall of fog. In
+  a storm the wall rolls in billows that ride the wind, lit on their tops and
+  dark below (in the volumetric fog: Forward+, MEDIUM and up).
 - **Lightning:** flashes inside the clouds and branching bolts to the ground.
   Each one lights the sky and the scene, and the thunder comes after the light
   at the speed of sound.
@@ -105,6 +144,15 @@ Open `addons/skyforge/demo/demo.tscn` to try it:
 - `T` moves the time;
 - `L` strikes lightning;
 - `I` goes indoors.
+
+For an AI agent or a script running the demo beside someone at work, add the
+user argument `--agent-run`. The demo then never captures the mouse, plays at
+a quarter of the volume and opens on a second screen if there is one. Start it
+minimized, since Godot brings the window it opens to the front:
+
+```
+godot --path <project> res://addons/skyforge/demo/demo.tscn -- --agent-run
+```
 
 ## Use
 
@@ -146,8 +194,35 @@ func _on_entered_building() -> void:
 - `climate`, a `SkyforgeClimate`: `SkyforgePresets.desert()`,
   `SkyforgePresets.temperate()`, `SkyforgePresets.cold()` or your own `.tres`. Add your own presets to
   its `presets` array.
+- `fog_burn_off` (0 to 1): fog in sunshine burns off as the sun climbs, as
+  morning fog does: some 80 m of sight at sunrise, a few hundred metres with
+  the sun 12° up. Fog under a cloud deck stays; 0 keeps fog all day.
 - `wind_direction`, `wind_strength` and `gust`: the wind now, for trees, flags
   and particles of your own.
+- The look (group **Look** in the inspector):
+  - `exposure_day`, `exposure_twilight` and `exposure_night`: the exposure in
+    full day, at the blue hour and in deep night;
+  - `contrast` and `saturation`: the AgX tone mapper's contrast and the
+    colour saturation (1 is neutral);
+  - `polarizer` (0 to 1): a polarizing filter on the camera; it deepens the
+    clear sky's blue 90 degrees from the sun, and leaves the light on the
+    scene alone;
+  - `moon_brightness`: moonlight as a share of sunlight, far above the real
+    1/400000, as night photographs show it;
+  - `moon_cloud_glow`: by moonlight, the light diffused through broken cloud.
+    The default 0.2 gives moonlit cumulus as night photographs show it,
+    slate blue-grey bodies, brighter towards the moon, with bright rims; 0 leaves the
+    bodies dark against the sky, and 1 makes them nearly as bright as by day.
+    Overcast and rain decks keep their own diffused light;
+  - `milky_way_brightness`: 1 shows the Milky Way as long exposures do under a
+    dark sky, star clouds cut by dark dust, with pink nebulae; lower for a sky
+    lit by towns, or for the fainter band the eye sees;
+  - `storm_relief` (0 to 1): how rough the underside of rain and storm cloud
+    is, lobes and rolls on its base lit from the sun's side (0 a smooth deck;
+    overcast and snow decks stay smooth);
+  - `aurora` (0 to 1): the aurora, for a polar map or a strange night;
+  - `dust_billows` (0 to 2): how strongly a dust storm rolls in shaded
+    billows; 0 is an even wall of dust.
 
 ### Shader globals
 
@@ -178,21 +253,27 @@ the scene is updated over several frames at every tier, and is 256 px only on
 ULTRA.
 
 GPU time of a whole game frame at 1920×1080 on an RTX 3090, town scene
-included, across six weathers:
+included, across 20 capture shots (every weather, by day and by night):
 
 | Setting | GPU ms a frame |
 |---|---|
-| LOW | 2.3 to 3.2 |
-| MEDIUM | 3.0 to 4.6 |
-| HIGH | 3.3 to 6.1 |
-| ULTRA | 3.0 to 6.9 (all 18 capture shots) |
+| LOW | 1.7 to 3.5 |
+| MEDIUM | 2.3 to 5.3 |
+| HIGH | 3.2 to 7.6 |
+| ULTRA | 3.7 to 8.7 |
+
+The same shot varies by about 0.5 ms from one run to the next.
 
 What keeps it cheap:
 - sunlight through the air is computed in closed form (the Chapman function),
   with no loop, in the sky and on the CPU alike;
 - the cloud march skips empty space, and past 20 to 30 km it drops the fine
   erosion noise and half the light samples;
-- the ambient cubemap uses 8 atmosphere samples, since it is blurred anyway.
+- a ray that meets the layer far off, near the horizon, takes down to a
+  quarter of the steps, and the cirrus is skipped where the clouds hide it;
+- the ambient cubemap uses 8 atmosphere samples, since it is blurred anyway,
+  and skips the half and quarter-resolution passes that Godot also draws for
+  it: its clouds come from one density sample a texel.
 
 To measure your own scene, turn on
 `RenderingServer.viewport_set_measure_render_time()` with vsync off and read

@@ -2,8 +2,8 @@ class_name SkyforgeDust
 extends Node3D
 ## Blowing dust around the camera: soft drifting haze and fast grit close to the
 ## ground. Both are drawn by small shaders, with no textures, and follow the
-## wind. The thick wall of a dust storm is the environment's fog; this is what
-## moves in it.
+## wind. The thick wall of a dust storm is the environment's fog, rolled into
+## billows by render/dust_fog.gdshader; this is what moves in it.
 
 const HAZE_SHADER := """
 shader_type spatial;

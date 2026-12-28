@@ -38,10 +38,18 @@ const _Dust := preload("res://addons/skyforge/render/dust.gd")
 const _Lightning := preload("res://addons/skyforge/render/lightning.gd")
 const _Audio := preload("res://addons/skyforge/audio/weather_audio.gd")
 const SKY_SHADER := preload("res://addons/skyforge/render/sky.gdshader")
+const DUST_FOG_SHADER := preload("res://addons/skyforge/render/dust_fog.gdshader")
 
 const GLOBAL_WIND := &"skyforge_wind"
 const GLOBAL_WETNESS := &"skyforge_wetness"
 const GLOBAL_SNOW := &"skyforge_snow"
+## The night sky's own glow (airglow and starlight), linear radiance in the sky
+## model's units: the floor of a moonless sky, near neutral, a touch blue.
+const NIGHT_GLOW := Vector3(0.005, 0.0055, 0.0068)
+## The moonlight's blue at the same luminance: the sky shader tints the
+## moonlit sky with it (night photographs show it a deep blue), and so does
+## the zenith and horizon radiance here.
+const MOON_TINT := Vector3(0.92, 1.0, 1.22)
 
 @export_group("Time")
 ## Game hours since midnight of day 0 (36.5 is 12:30 on day 1).
@@ -65,6 +73,12 @@ const GLOBAL_SNOW := &"skyforge_snow"
 @export var automatic_weather := true
 ## Seed of the weather's dice; 0 picks one at random.
 @export var seed_value := 0
+## Fog burn-off, 0 to 1: fog in sunshine thins as the sun climbs. Ground fog
+## forms on clear, still nights; once the sun shines into it, it warms the
+## ground and the fog burns off: some 80 m of sight at sunrise, a few hundred
+## metres with the sun 12 degrees up. Fog under a cloud deck stays; 0 keeps
+## fog thick all day.
+@export_range(0.0, 1.0) var fog_burn_off := 1.0
 
 @export_group("Look")
 ## LOW to ULTRA: cloud ray-march steps, noise detail, sun shafts, particle counts.
@@ -85,11 +99,49 @@ const GLOBAL_SNOW := &"skyforge_snow"
 ## Energy of the sun high in a clear sky, and of a full moon.
 @export var sun_energy := 2.4
 @export var moon_energy := 0.24
-## Exposure in full day and in deep night.
-@export var exposure_day := 0.85
-@export var exposure_night := 1.9
+## Exposure in full day, at twilight and in deep night. At twilight (the blue
+## hour) the sky still glows while the land goes dark, and a camera or an eye
+## opens up far: the sky stays blue and violet instead of going black.
+@export var exposure_day := 0.62
+@export var exposure_twilight := 18.0
+@export var exposure_night := 2.4
+## The camera's response: contrast of the AgX tone mapper and color
+## saturation (1 is neutral). The defaults give a photographic look: a deep
+## blue sky, white clouds with grey undersides.
+@export var contrast := 1.5
+@export var saturation := 1.15
+## A polarizing filter on the camera, 0 to 1: deepens the clear sky's blue
+## away from the sun, as in landscape photographs. Only the sky's look: the
+## light on the scene stays the same.
+@export_range(0.0, 1.0) var polarizer := 0.6
+## Moonlight in the sky and on the clouds as a share of the sun's, for a full
+## moon. Far above the real 1/400000, as night photographs and films show it:
+## a blue night sky, silver cloud edges.
+@export var moon_brightness := 0.05
+## By moonlight, the light diffused through broken cloud. The default 0.2
+## gives moonlit cumulus as night photographs show it, slate blue-grey bodies,
+## brighter towards the moon, with bright rims; 0 leaves the bodies dark
+## against the sky, and 1 makes them nearly as bright as by day. Overcast and
+## rain decks keep their own diffused light.
+@export var moon_cloud_glow := 0.2
+## Brightness of the Milky Way: 1 as long exposures show it under a dark sky,
+## star clouds cut by dark dust, with pink nebulae; lower for a sky lit by
+## towns, or for the fainter band the eye sees.
+@export var milky_way_brightness := 1.0
+## How rough the underside of rain and storm cloud is, 0 to 1: lobes and
+## rolls on its base, lit from the sun's side, as storm photographs show it
+## (artistic in strength). 0 gives a smooth deck; overcast and snow decks
+## stay smooth whatever it is.
+@export_range(0.0, 1.0) var storm_relief := 1.0
+## Aurora, 0 to 1: green curtains with red tops that fold and drift across the
+## dark sky, and tint the land. A sky event for the game to turn on.
+@export_range(0.0, 1.0) var aurora := 0.0
 ## Color of dust in the air.
 @export var dust_color := Color(0.64, 0.46, 0.29)
+## How strongly a dust storm rolls in billows, lit on their tops and dark
+## below and inside; 0 is an even wall of dust. They are drawn in the
+## volumetric fog: Forward+, MEDIUM quality and up.
+@export_range(0.0, 2.0) var dust_billows := 1.0
 ## Colour of the land: the ground below the horizon, and the light it throws up
 ## onto cloud bases. Desert brown by default; set green for grassland. Snow
 ## cover turns it white, which brightens a snowy sky as in life.
@@ -124,6 +176,9 @@ var environment: Environment
 var sky_material: ShaderMaterial
 var precipitation: _Precipitation
 var dust_particles: _Dust
+## The billows of a dust storm: a fog volume over the whole world, drawn in the
+## volumetric fog. Null where the renderer has no volumetric fog.
+var dust_fog: FogVolume
 var lightning: _Lightning
 var audio: _Audio
 ## Wind on the ground now, in real time: direction (unit, on the ground plane)
@@ -139,6 +194,8 @@ var _night := false
 var _night_known := false
 var _indoors := false
 var _cloud_offset := Vector3.ZERO
+## How far the wind has carried a dust storm's billows, metres.
+var _dust_drift := Vector3.ZERO
 var _wind_time := 0.0
 var _gust_noise := FastNoiseLite.new()
 var _map_image: Image
@@ -188,6 +245,10 @@ func _process(delta: float) -> void:
 	_cloud_offset += Vector3(wind_direction.x, 0.0, wind_direction.z) * (4.0 + 22.0 * weather.state.wind) * delta * speed
 	# The clouds slowly change shape as they drift.
 	_cloud_offset.y += 1.5 * delta * speed
+	# A dust storm's billows ride the wind near the ground at the speed of its
+	# dust, in real time like the particles, and rise slowly as they roll.
+	_dust_drift += wind_direction * (2.0 + 12.0 * wind_strength) * delta
+	_dust_drift.y += 0.8 * delta
 	apply()
 	_flash = move_toward(_flash, 0.0, delta * 6.0)
 	_follow_camera()
@@ -281,6 +342,17 @@ func moon_direction() -> Vector3:
 	return (_basis() * _Clock.moon_direction(hours, location)).normalized()
 
 
+## From world space to the turning sky's own frame (x towards right ascension
+## 0h, y 6h, z the celestial north pole): the stars wheel about the pole once a
+## sidereal day, and the night sky shifts with the seasons.
+func _star_frame() -> Basis:
+	var sidereal := deg_to_rad(15.0 * (_Clock.clock_hours(hours) - 12.0)) \
+			+ TAU * (_Clock.day_of_year(hours, location) - 80.0) / 365.0
+	var frame := Basis(_Clock.direction(sidereal, 0.0, location), _Clock.direction(sidereal - PI * 0.5, 0.0, location),
+			_Clock.direction(0.0, PI * 0.5, location))
+	return (_basis() * frame).transposed()
+
+
 func _basis() -> Basis:
 	return global_basis.orthonormalized() if is_inside_tree() else basis.orthonormalized()
 
@@ -315,6 +387,17 @@ func _build() -> void:
 	sky.sky_material = sky_material
 	environment.sky = sky
 	environment.background_mode = Environment.BG_SKY
+	# The billows of a dust storm live in the volumetric fog, which only the
+	# Forward+ renderer draws.
+	if dust_fog == null and RenderingServer.get_current_rendering_method() == "forward_plus":
+		dust_fog = FogVolume.new()
+		dust_fog.name = "DustBillows"
+		dust_fog.shape = RenderingServer.FOG_VOLUME_SHAPE_WORLD
+		var billow_material := ShaderMaterial.new()
+		billow_material.shader = DUST_FOG_SHADER
+		dust_fog.material = billow_material
+		dust_fog.visible = false
+		add_child(dust_fog)
 	_set_noise_textures()
 	if sun == null:
 		sun = _make_light("Sun", true)
@@ -403,6 +486,12 @@ func _set_noise_textures() -> void:
 	sky_material.set_shader_parameter(&"cloud_shape", shape_texture)
 	sky_material.set_shader_parameter(&"cloud_detail", detail_texture)
 	sky_material.set_shader_parameter(&"cloud_map", map_texture)
+	sky_material.set_shader_parameter(&"cirrus_map", map_texture)
+	# A dust storm's billows are drawn from the same noise as the clouds.
+	if dust_fog != null:
+		var billow_material := dust_fog.material as ShaderMaterial
+		billow_material.set_shader_parameter(&"billow_shape", shape_texture)
+		billow_material.set_shader_parameter(&"billow_detail", detail_texture)
 
 
 func _set_quality() -> void:
@@ -432,13 +521,16 @@ func _update_atmosphere(sun_dir: Vector3, moon_dir: Vector3, illumination: float
 	if _noon_luminance == 1.0:
 		_noon_luminance = maxf(_luminance(atmosphere.sun_transmittance(Vector3.UP)), 0.01)
 	sun_transmittance = atmosphere.sun_transmittance(sun_dir)
-	var night := Vector3(0.0035, 0.0055, 0.013)
-	sky_zenith = atmosphere.radiance(Vector3.UP, sun_dir, sun_illuminance) + night
-	sky_horizon = atmosphere.horizon_radiance(sun_dir, sun_illuminance) + night * 2.0
+	# The night glow and the residual twilight, as the shader adds them.
+	var t := smoothstep(-0.31, -0.05, sun_dir.y)
+	var twilight_glow := Vector3(0.0006, 0.0016, 0.0068) * t * t
+	sky_zenith = atmosphere.radiance(Vector3.UP, sun_dir, sun_illuminance) + NIGHT_GLOW + twilight_glow
+	sky_horizon = atmosphere.horizon_radiance(sun_dir, sun_illuminance) + NIGHT_GLOW * 2.0 + twilight_glow * 0.75
 	if sun_dir.y < -0.15 and moon_dir.y > -0.1:
-		var moon_e := sun_illuminance * 0.003 * illumination * smoothstep(-0.15, -0.3, sun_dir.y)
-		sky_zenith += atmosphere.radiance(Vector3.UP, moon_dir, moon_e)
-		sky_horizon += atmosphere.horizon_radiance(moon_dir, moon_e)
+		var moon_e := sun_illuminance * moon_brightness * illumination * smoothstep(-0.15, -0.3, sun_dir.y)
+		# Tinted with the moonlight's blue, as the shader draws the moonlit sky.
+		sky_zenith += atmosphere.radiance(Vector3.UP, moon_dir, moon_e) * MOON_TINT
+		sky_horizon += atmosphere.horizon_radiance(moon_dir, moon_e) * MOON_TINT
 
 
 ## The scene light at a clear noon, the reference the exposure adapts from.
@@ -486,7 +578,9 @@ func _sun_through_clouds(sun_dir: Vector3, state: _Preset) -> float:
 		var origin := _camera_position()
 		var mid := 3000.0
 		var p := origin + sun_dir * (mid / sun_dir.y) + _cloud_offset
-		var uv := Vector2(p.x, p.z) * 0.000038
+		# The same lookup as the sky shader's cloud_density_at(), so the light
+		# dims under the clouds the sky draws.
+		var uv := Vector2(p.x, p.z) * 0.00003
 		var size := _map_image.get_size()
 		var px := Vector2i(posmod(int(uv.x * size.x), size.x), posmod(int(uv.y * size.y), size.y))
 		var map := _map_image.get_pixelv(px).r
@@ -514,9 +608,12 @@ func _update_lights(sun_dir: Vector3, moon_dir: Vector3, elevation: float, moon_
 	_aim(sun, sun_dir)
 	var moon_up := smoothstep(-1.0, 8.0, moon_elevation)
 	moon.light_color = Color(0.62, 0.72, 1.0)
+	# Moonlight is made bright for the night's exposure; in twilight the sky
+	# outshines it many times over, so it comes in only as the sky goes dark.
 	moon.light_energy = moon_energy * maxf(illumination, 0.12) * moon_up * (1.0 - daylight) \
+			* (1.0 - smoothstep(-13.0, -6.0, elevation)) \
 			* lerpf(1.0, 0.3, state.dust) * lerpf(1.0, 0.15, smoothstep(0.5, 1.0, state.cloud_coverage) * state.cloud_density)
-	moon.light_energy += _flash * 2.5
+	moon.light_energy += _flash * 0.3
 	moon.visible = moon.light_energy > 0.002
 	if _flash > 0.01:
 		_aim(moon, _flash_direction)
@@ -530,35 +627,64 @@ func _update_environment(elevation: float, daylight: float, dusk: float, state: 
 	var env := environment
 	var night_floor := Color(0.055, 0.075, 0.14)
 	var sky_share := lerpf(0.5, 1.0, daylight)
-	var ambient_energy := (1.0 + 0.5 * dusk) * lerpf(1.0, 0.55, _storm(state))
+	# Dusk lifts the ambient a little, until the sun is down and the exposure
+	# opens instead.
+	var ambient_energy := (1.0 + 0.5 * dusk * smoothstep(-3.0, 1.0, elevation)) * lerpf(1.0, 0.55, _storm(state))
 	# Exposure follows the light in the scene (sun plus sky), as an eye or a
 	# camera adapts, but only part of the way, so dusk and storms stay moody.
 	var cloud_grey_light := lerpf(1.0, 0.5, smoothstep(0.5, 1.0, state.cloud_coverage) * state.cloud_density)
 	var scene_light := sun.light_energy * 0.25 + _luminance(sky_zenith) * 2.0 * cloud_grey_light
 	var target := exposure_day * sqrt(_noon_scene_light() / maxf(scene_light, 0.0005))
-	# By day the eye opens at most to 1.3; only the night gets the full range.
+	# By day the eye opens only a little under cloud, as a photograph keeps a
+	# grey day grey: an overcast or snowy sky stays a light grey, not white.
+	# Fog is the exception: the eye adapts to the bright veil around it.
 	var storm := _storm(state)
-	# In falling snow the eye adapts further: the air and ground are white.
-	var day_open := lerpf(1.3, 1.0, storm) + 0.5 * state.snow
+	var day_open := lerpf(0.85, 0.75, storm) + 0.45 * state.fog
 	var exposure := clampf(target, exposure_day * 0.85, lerpf(exposure_night, day_open, daylight))
+	# Twilight: once the sun is down, until the sky is dark, the eye opens up
+	# far: the blue hour's sky glows while the land goes dark.
+	var twilight := smoothstep(0.0, -4.0, elevation) * smoothstep(-14.0, -7.0, elevation)
+	exposure = lerpf(exposure, exposure_twilight, twilight)
 	if _indoors:
 		sky_share = 0.25
 		night_floor = Color(0.035, 0.032, 0.03)
 		ambient_energy = lerpf(0.4, 0.55, daylight)
 		exposure *= 1.3
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	# The constant part of the ambient is meant for the night's exposure: when
+	# the eye opens further in twilight, it must not light the land up.
+	night_floor *= minf(exposure_night / exposure, 1.0)
+	# At the blue hour the exposure opens for the glowing sky; the land, lit
+	# only by the deep blue overhead, stays dark and cool, as in photographs.
+	if not _indoors:
+		var overhead := Color(sky_zenith.x * 0.85, sky_zenith.y, sky_zenith.z * 1.6).linear_to_srgb()
+		night_floor = night_floor.lerp(overhead * 1.3, twilight)
+		sky_share = lerpf(sky_share, 0.3, twilight)
+	# An aurora lights the dark land green.
+	night_floor = night_floor.lerp(Color(0.42, 0.62, 0.46), aurora * (1.0 - smoothstep(-14.0, -8.0, elevation)) * 0.8)
 	env.ambient_light_color = night_floor.lerp(dust_color * 0.5, state.dust * daylight)
 	env.ambient_light_sky_contribution = sky_share
-	env.ambient_light_energy = ambient_energy + _flash * 1.5
+	env.ambient_light_energy = ambient_energy + _flash * 0.3
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.tonemap_exposure = exposure
+	env.tonemap_agx_contrast = contrast
+	env.adjustment_enabled = not is_equal_approx(saturation, 1.0)
+	env.adjustment_saturation = saturation
 	# Fog: haze by day, morning mist, ground fog, rain and snow, the dust wall.
 	var clock := _Clock.clock_hours(hours)
 	var morning := exp(-pow((clock - 7.0) / 1.6, 2.0))
-	var density := lerpf(0.0009, 0.00055, daylight) + 0.0008 * morning * (0.4 + state.haze)
+	# Clear day air: some 15 km of visibility, a soft haze on the far land.
+	var density := lerpf(0.0009, 0.00028, daylight) + 0.0008 * morning * (0.4 + state.haze)
+	# Fog under a clear sky is radiation fog. The morning sun shines into it
+	# and warms the ground, and the fog burns off as the sun climbs: with the
+	# sun 12 degrees up some 15% is left, clear near by, a white bank far off.
+	# Under a cloud deck, in rain or in snow, the fog stays.
+	var clear_above := 1.0 - smoothstep(0.3, 0.8, state.cloud_coverage)
+	var burn := smoothstep(0.0, 12.0, elevation) * clear_above * fog_burn_off
+	var fog_left := lerpf(1.0, 0.15, burn)
 	# Dust thickens fast only towards a storm: a windy day is clear near by.
-	density += state.haze * 0.0006 + state.fog * 0.032 + state.dust * state.dust * 0.028
+	density += state.haze * 0.0006 + state.fog * fog_left * 0.032 + state.dust * state.dust * 0.028
 	# Snow cuts the view far more than rain, and the more so the heavier:
 	# about 1.5 km in light snow, 500 m moderate, 150 m heavy.
 	density += state.rain * 0.0045 + state.snow * 0.002 + state.snow * state.snow * 0.016
@@ -574,8 +700,12 @@ func _update_environment(elevation: float, daylight: float, dusk: float, state: 
 	var cloud_grey := smoothstep(0.5, 1.0, state.cloud_coverage) * state.cloud_density
 	fog_color = fog_color.lerp(Color(0.9, 0.93, 1.0) * level, cloud_grey * 0.7)
 	# Fog and falling snow: a white veil. Snow lit by snow is brighter still.
-	var veil := lerpf(0.42, 0.8, snow_lit)
-	fog_color = fog_color.lerp(Color(0.95, 0.97, 1.0) * level * veil, maxf(state.fog, state.snow) * 0.9)
+	var veil := lerpf(0.42, 0.62, snow_lit)
+	# Fog lit by a low sun turns warm, beige to gold; falling snow stays white.
+	# Godot reads this colour as sRGB, which deepens it, so the sun's colour
+	# goes in well mixed with white: a pale beige, not orange (a look choice).
+	var veil_tint := Color(0.95, 0.97, 1.0).lerp(sun.light_color.lerp(Color.WHITE, 0.65), state.fog * sun_visibility * daylight)
+	fog_color = fog_color.lerp(veil_tint * level * veil, maxf(state.fog, state.snow) * 0.9)
 	fog_color = fog_color.lerp(Color(0.82, 0.87, 0.95) * level * 0.8, state.rain * 0.6)
 	fog_color = fog_color.lerp(dust_color * level * 1.3, state.dust)
 	if _indoors:
@@ -584,39 +714,92 @@ func _update_environment(elevation: float, daylight: float, dusk: float, state: 
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	env.fog_density = density
 	env.fog_light_color = fog_color
-	env.fog_light_energy = 1.0 + _flash * 2.0
-	env.fog_sun_scatter = lerpf(0.15, 0.6, state.dust) * daylight * sun_visibility
+	env.fog_light_energy = 1.0 + _flash * 0.3
+	# Sunlit fog glows round the sun. The volumetric fog draws that glow, on
+	# the sky and the ground alike. This one lights the fog over the ground
+	# only: the sun is hidden from the sky shader (LIGHT_ONLY), so Godot's
+	# fog over the sky has none. In fog it takes the place of the clear air's
+	# glow and stays faint, or the horizon would show a seam.
+	env.fog_sun_scatter = lerpf(lerpf(0.15, 0.6, state.dust) * sun_visibility, 0.15 * maxf(sun_visibility, 0.3), state.fog) * daylight
 	var thick_air := maxf(maxf(state.dust * state.dust, state.fog), maxf(state.rain * 0.6, state.snow))
 	_thick_air = thick_air
 	env.fog_aerial_perspective = lerpf(0.55, 0.0, thick_air)
 	# The fog veils the sky only in fog, dust and snow: in rain the cloud
-	# bases and the rain shafts of the sky shader show through.
-	var thick_sky := maxf(maxf(state.dust, state.fog), maxf(state.rain * 0.25, state.snow))
-	env.fog_sky_affect = lerpf(0.12, 1.0, thick_sky)
+	# bases and the rain shafts of the sky shader show through. In clear air
+	# the sky draws its own haze; a fog veil there would wash the blue out.
+	# Moderate snow still shows the cloud deck; heavy snow and fog hide it.
+	# Never all of it: the sun's disk shows through as a pale coin.
+	# Light dust (a windy day) is clear air for the sky as well: the sky shader
+	# draws it itself, as haze and a low band along the horizon. A veil in the
+	# fog's color, the bright low horizon, would spread that glow over the
+	# zenith and turn the blue grey, so only a real dust storm veils the sky.
+	var sky_dust := state.dust * state.dust * smoothstep(0.15, 0.45, state.dust)
+	var thick_sky := maxf(maxf(sky_dust, state.fog), maxf(state.rain * 0.25, state.snow * state.snow * state.snow))
+	env.fog_sky_affect = thick_sky * 0.93
 	# Volumetric fog: the weather's thick air, and on HIGH and ULTRA a thin haze
 	# all day, so the sun throws shafts past buildings and through dust.
 	var shafts := quality >= Quality.HIGH
 	var thin := (0.0004 * (0.5 + state.haze) + 0.0007 * morning) * daylight if shafts else 0.0
 	var volumetric := (thick_air > 0.05 or thin > 0.0) and not _indoors and quality != Quality.LOW
 	env.volumetric_fog_enabled = volumetric
+	if dust_fog != null and not volumetric:
+		dust_fog.visible = false
 	if volumetric:
 		var albedo := Color(0.85, 0.87, 0.9).lerp(dust_color, clampf(state.dust / maxf(thick_air, 0.001), 0.0, 1.0))
 		# Falling snow scatters nearly all the light it meets: a bright veil.
 		albedo = albedo.lerp(Color(0.96, 0.97, 0.99), state.snow)
-		env.volumetric_fog_density = 0.014 * thick_air + thin
+		# Burning off thins the fog near by as much as far off.
+		var dense_air := maxf(maxf(state.dust * state.dust, state.fog * fog_left), maxf(state.rain * 0.6, state.snow))
+		# In a dust storm the dust's share of this fog moves into the billows,
+		# which lump it and shade it; the mean density stays the same.
+		var billows := _update_billows(0.014 * state.dust * state.dust, state.dust, albedo)
+		env.volumetric_fog_density = maxf(0.014 * dense_air + thin - billows, 0.0)
 		env.volumetric_fog_albedo = albedo
-		env.volumetric_fog_anisotropy = lerpf(0.6, 0.5, thick_air)
+		# Fog droplets throw sunlight forward: where the sun shines into fog,
+		# a bright aureole round it, on the sky and the fog bank alike. Not
+		# higher, or the coarse fog grid would show in the glow.
+		env.volumetric_fog_anisotropy = lerpf(lerpf(0.6, 0.5, thick_air), 0.8, state.fog * clear_above)
 		env.volumetric_fog_length = 160.0 if quality == Quality.ULTRA else 110.0
 		env.volumetric_fog_ambient_inject = maxf(lerpf(0.15, 0.5, clampf(thick_air * 4.0, 0.0, 1.0)), maxf(state.snow * 1.2, state.fog))
 		# The volumetric fog veils distant ground fully; in thick weather it
 		# veils the sky as much, or far hills would stand out darker than the
 		# sky behind them. In clear air the sky draws its own haze.
-		env.volumetric_fog_sky_affect = smoothstep(0.1, 0.6, thick_air)
+		env.volumetric_fog_sky_affect = smoothstep(0.3, 1.0, thick_air) * 0.93
 	env.ssao_enabled = quality != Quality.LOW
 	env.glow_enabled = true
 	env.glow_intensity = 0.35
 	env.glow_bloom = 0.03
 	env.glow_hdr_threshold = 1.4
+
+
+## The billows of a dust storm. Godot lights each bit of volumetric fog alone,
+## with no shadow of the fog on itself, so an even wall of dust looks the same
+## flat orange whichever way one looks. The dust's share of the volumetric fog
+## moves into a fog volume that lumps it and shades it: lit on the tops and on
+## the side of the sun, dark below and inside (render/dust_fog.gdshader). Its
+## mean density and colour are the fog's own, so the sight distance, the mean
+## light, and the match of far hills to the sky behind them all stay the same.
+## Returns the density taken from the environment's volumetric fog.
+func _update_billows(dust_density: float, dust: float, albedo: Color) -> float:
+	if dust_fog == null:
+		return 0.0
+	# A dusty wind stays an even haze; the billows grow in as a storm takes hold.
+	var moved := dust_density * smoothstep(0.3, 0.8, dust) if dust_billows > 0.0 else 0.0
+	dust_fog.visible = moved > 0.0001
+	if not dust_fog.visible:
+		return 0.0
+	var m := dust_fog.material as ShaderMaterial
+	m.set_shader_parameter(&"density", moved)
+	m.set_shader_parameter(&"albedo", albedo)
+	m.set_shader_parameter(&"contrast", dust_billows)
+	m.set_shader_parameter(&"drift", _dust_drift)
+	m.set_shader_parameter(&"eye_height", _camera_position().y)
+	# The light comes down through the dust from the bright sky above, and from
+	# the sun's side while the sun is up: the tops and the sunward faces are lit.
+	var to_sun := sun_direction()
+	var light := Vector3(to_sun.x, 0.0, to_sun.z) * smoothstep(-0.05, 0.15, to_sun.y) + Vector3(0.0, 1.2 + maxf(to_sun.y, 0.0), 0.0)
+	m.set_shader_parameter(&"light_direction", light.normalized())
+	return moved
 
 
 func _update_sky(sun_dir: Vector3, moon_dir: Vector3, illumination: float, elevation: float, state: _Preset) -> void:
@@ -629,6 +812,13 @@ func _update_sky(sun_dir: Vector3, moon_dir: Vector3, illumination: float, eleva
 	m.set_shader_parameter(&"sky_horizon", sky_horizon)
 	m.set_shader_parameter(&"mie_scale", atmosphere.mie_scale)
 	m.set_shader_parameter(&"sun_illuminance", sun_illuminance)
+	m.set_shader_parameter(&"moon_share", moon_brightness)
+	m.set_shader_parameter(&"polarizer", polarizer)
+	m.set_shader_parameter(&"night_color", Vector4(NIGHT_GLOW.x, NIGHT_GLOW.y, NIGHT_GLOW.z, 1.0))
+	m.set_shader_parameter(&"aurora", aurora)
+	m.set_shader_parameter(&"star_frame", _star_frame())
+	m.set_shader_parameter(&"milky_way_brightness", milky_way_brightness)
+	m.set_shader_parameter(&"moon_cloud_glow", moon_cloud_glow)
 	m.set_shader_parameter(&"altitude", altitude)
 	m.set_shader_parameter(&"wind_direction", Vector2(wind_direction.x, wind_direction.z))
 	m.set_shader_parameter(&"cloud_coverage", state.cloud_coverage)
@@ -641,10 +831,12 @@ func _update_sky(sun_dir: Vector3, moon_dir: Vector3, illumination: float, eleva
 	m.set_shader_parameter(&"cirrus", state.cirrus)
 	m.set_shader_parameter(&"towers", state.towers)
 	m.set_shader_parameter(&"storm", _storm(state))
+	m.set_shader_parameter(&"storm_relief", storm_relief)
 	# A rainbow while rain is passing and the sun breaks through behind it.
 	m.set_shader_parameter(&"rainbow", smoothstep(0.02, 0.2, state.rain) * smoothstep(0.85, 0.5, state.cloud_coverage)
 			* sun_visibility * smoothstep(0.0, 4.0, elevation) * (1.0 - state.dust))
 	m.set_shader_parameter(&"rain", maxf(state.rain, state.snow * 0.6))
+	m.set_shader_parameter(&"snowfall", state.snow)
 	m.set_shader_parameter(&"ground_albedo", ground_color.lerp(Color(0.82, 0.84, 0.88), weather.snow_cover))
 	m.set_shader_parameter(&"flash", _flash)
 	m.set_shader_parameter(&"flash_direction", _flash_direction)

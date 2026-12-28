@@ -76,13 +76,29 @@ func sun_transmittance_at(p: Vector3, sun: Vector3) -> Vector3:
 	var mu := p.dot(sun) / r
 	var depth_r := 8000.0 * chapman(PLANET_RADIUS / 8000.0, h / 8000.0, mu)
 	var depth_m := 1200.0 * chapman(PLANET_RADIUS / 1200.0, h / 1200.0, mu)
-	var shell := r / (PLANET_RADIUS + 25000.0)
-	var mu_o := sqrt(maxf(1.0 - shell * shell * (1.0 - mu * mu), 0.0))
-	var depth_o := 15000.0 / maxf(mu_o, 0.07) if h < 25000.0 \
-			else 15000.0 * clampf(1.0 - (h - 25000.0) / 15000.0, 0.0, 1.0) / maxf(mu, 0.07)
+	var depth_o := ozone_path(p, sun)
 	var depth := RAYLEIGH_BETA * depth_r + Vector3.ONE * ((MIE_SCATTER + MIE_ABSORB) * mie_scale * depth_m) \
 			+ OZONE_BETA * ozone_scale * depth_o
 	return Vector3(exp(-depth.x), exp(-depth.y), exp(-depth.z)) * shadow
+
+
+## Length of the ray from p along s inside the sphere of radius r.
+static func _inside_sphere(p: Vector3, s: Vector3, r: float) -> float:
+	var b := p.dot(s)
+	var disc := b * b - (p.length_squared() - r * r)
+	if disc <= 0.0:
+		return 0.0
+	var q := sqrt(disc)
+	return maxf(-b + q - maxf(-b - q, 0.0), 0.0)
+
+
+## The ozone along a ray, in metres of the layer at its peak density: the
+## layer from 10 to 40 km as a shell of half that density. Twilight light
+## grazes the earth through hundreds of kilometres of it, and loses its orange
+## and green: the blue hour. The shader uses the same one.
+static func ozone_path(p: Vector3, s: Vector3) -> float:
+	return 0.5 * (_inside_sphere(p, s, PLANET_RADIUS + OZONE_CENTRE + OZONE_WIDTH) \
+			- _inside_sphere(p, s, PLANET_RADIUS + OZONE_CENTRE - OZONE_WIDTH))
 
 
 ## The Chapman function times exp(-h): the air column along a ray from height

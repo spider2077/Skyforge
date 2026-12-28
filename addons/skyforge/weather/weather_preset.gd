@@ -20,7 +20,8 @@ extends Resource
 @export_range(0.0, 1.0) var gustiness := 0.3
 ## Thin haze in the distance.
 @export_range(0.0, 1.0) var haze := 0.2
-## Ground fog: 1 is about 80 m of sight.
+## Ground fog: 1 is about 80 m of sight. Under a clear sky the morning sun
+## burns it off as it climbs (Skyforge.fog_burn_off).
 @export_range(0.0, 1.0) var fog := 0.0
 ## Blowing dust and sand: 1 is about 60 m of sight.
 @export_range(0.0, 1.0) var dust := 0.0
@@ -35,7 +36,8 @@ extends Resource
 ## High ice cloud (cirrus) far above the rest: thin streaks and veils.
 @export_range(0.0, 1.0) var cirrus := 0.2
 ## Towering storm clouds (cumulonimbus) with anvils, near or on the horizon:
-## 0 none, 1 a sky full of them.
+## 0 none, 1 a sky full of them. Above 0.5 they grow towards supercells, the
+## biggest most.
 @export_range(0.0, 1.0) var towers := 0.0
 ## Game hours the weather lasts, at least and at most.
 @export var min_hours := 1.0

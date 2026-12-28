@@ -4,6 +4,17 @@ extends Node3D
 ## moderate and heavy snow), T and Shift+T move the time, Space pauses the
 ## clock, L strikes lightning, I toggles indoors, Q steps the quality.
 ## Arrow keys move, the mouse looks.
+##
+## Started with the user argument --agent-run (after "--" on the command line),
+## as an AI agent or a script runs it beside someone at work, the demo stays
+## out of the way: it never captures the mouse (mouse motion still turns the
+## view), plays at a quarter of the volume and opens windowed on a second
+## screen, if there is one. Launch it minimized, as Godot activates the window
+## it opens:
+##   godot --path <project> res://addons/skyforge/demo/demo.tscn -- --agent-run
+
+const BACKGROUND_ARG := "--agent-run"
+const BACKGROUND_VOLUME := 0.25
 
 const NAMES: Array[StringName] = [&"clear", &"fair", &"windy", &"cloudy", &"dust_storm",
 		&"overcast", &"rain", &"thunderstorm", &"fog", &"light_snow", &"snow", &"heavy_snow"]
@@ -16,10 +27,25 @@ const _Skyforge := preload("res://addons/skyforge/skyforge.gd")
 
 var _yaw := 0.0
 var _pitch := 0.1
+var _background := OS.get_cmdline_user_args().has(BACKGROUND_ARG)
 
 
 func _ready() -> void:
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if not _background:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		return
+	AudioServer.set_bus_volume_db(0, linear_to_db(BACKGROUND_VOLUME))
+	if DisplayServer.get_name() == "headless":
+		return
+	var primary := DisplayServer.get_primary_screen()
+	for screen in DisplayServer.get_screen_count():
+		if screen != primary:
+			var area := DisplayServer.screen_get_usable_rect(screen)
+			var window := get_window()
+			window.mode = Window.MODE_WINDOWED
+			window.size = window.size.min(area.size)
+			window.position = area.position + (area.size - window.size) / 2
+			return
 
 
 func _process(delta: float) -> void:
@@ -34,7 +60,7 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if event is InputEventMouseMotion and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or _background):
 		_yaw -= event.relative.x * 0.003
 		_pitch = clampf(_pitch - event.relative.y * 0.003, -1.4, 1.4)
 	var key := event as InputEventKey

@@ -70,12 +70,17 @@ void skyforge_weather(inout vec3 albedo, inout float roughness, inout vec3 norma
 	// wetness rising is the sign, so ripples show while the ground is soaked).
 	vec2 ripple = _sf_ripples(world_position.xz, time) * puddle * smoothstep(0.6, 1.0, wet);
 	normal_map.xy += ripple * 0.5;
-	// Snow: settles on surfaces facing up, thinly at first, patchy at the edges.
+	// Snow: settles on surfaces facing up, thinly at first. The wind drifts
+	// it, so a light cover lies in patches metres wide, with bare ground
+	// between, before it closes into one sheet.
 	float snow = clamp(skyforge_snow, 0.0, 1.0);
-	float cover = smoothstep(0.35, 0.8, up + _sf_noise(world_position.xz * 0.8) * 0.3 - (1.0 - snow) * 0.9);
+	vec2 sp = world_position.xz;
+	float drift = _sf_noise(sp * 0.05) * 0.5 + _sf_noise(sp * 0.23) * 0.3 + _sf_noise(sp * 0.9) * 0.2;
+	float cover = smoothstep(0.35, 0.75, up + drift * 0.6 - (1.0 - snow) * 1.1);
 	cover *= smoothstep(0.0, 0.15, snow);
-	albedo = mix(albedo, vec3(0.86, 0.89, 0.93), cover);
+	albedo = mix(albedo, vec3(0.86, 0.89, 0.93) * (0.94 + 0.08 * drift), cover);
 	roughness = mix(roughness, 0.75, cover);
-	normal_map = mix(normal_map, flat_normal, cover * 0.7);
+	// The ground's relief shows through a thin cover, less through a deep one.
+	normal_map = mix(normal_map, flat_normal, cover * mix(0.3, 0.7, snow));
 	specular = mix(specular, 0.35, cover);
 }
