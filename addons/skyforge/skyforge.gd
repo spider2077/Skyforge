@@ -1,0 +1,678 @@
+@tool
+@icon("res://addons/skyforge/icon.svg")
+class_name Skyforge
+extends Node3D
+## Skyforge: a procedural sky and weather system. Add one node to a 3D scene
+## and it makes the sky, the sun and the moon, clouds, fog, rain, snow, hail,
+## dust, lightning and the sound of the weather, all from code: no textures,
+## models or sound files.
+##
+## Time: set hours (game hours since midnight of day 0), or let drive_time run
+## the clock at time_scale. Weather: automatic from the climate, or
+## set_weather(). Indoors: call set_indoors() so the rain and the dust stop at
+## the walls and the outdoor sound is muffled.
+##
+## It uses the WorldEnvironment, Sun and Moon you point it at, or makes its own.
+## Read the README for materials that get wet or snowy (global shader
+## parameters skyforge_wind, skyforge_wetness and skyforge_snow).
+
+## Emitted at dusk (true) and at dawn (false), for street lamps and windows.
+signal night_changed(is_night: bool)
+## Emitted when a new weather starts blending in.
+signal weather_changed(preset_name: StringName)
+## Emitted when lightning strikes: where, how far from the camera, and whether
+## it reached the ground (false for a flash inside the clouds).
+signal lightning_struck(position: Vector3, distance: float, ground: bool)
+
+enum Quality { LOW, MEDIUM, HIGH, ULTRA }
+
+const _Clock := preload("res://addons/skyforge/core/sky_clock.gd")
+const _Atmosphere := preload("res://addons/skyforge/core/atmosphere_model.gd")
+const _Location := preload("res://addons/skyforge/core/location.gd")
+const _Climate := preload("res://addons/skyforge/weather/climate.gd")
+const _Presets := preload("res://addons/skyforge/weather/presets.gd")
+const _Weather := preload("res://addons/skyforge/weather/weather_machine.gd")
+const _Preset := preload("res://addons/skyforge/weather/weather_preset.gd")
+const _Precipitation := preload("res://addons/skyforge/render/precipitation.gd")
+const _Dust := preload("res://addons/skyforge/render/dust.gd")
+const _Lightning := preload("res://addons/skyforge/render/lightning.gd")
+const _Audio := preload("res://addons/skyforge/audio/weather_audio.gd")
+const SKY_SHADER := preload("res://addons/skyforge/render/sky.gdshader")
+
+const GLOBAL_WIND := &"skyforge_wind"
+const GLOBAL_WETNESS := &"skyforge_wetness"
+const GLOBAL_SNOW := &"skyforge_snow"
+
+@export_group("Time")
+## Game hours since midnight of day 0 (36.5 is 12:30 on day 1).
+@export var hours := 12.0:
+	set(value):
+		hours = value
+		if is_inside_tree() and Engine.is_editor_hint():
+			apply()
+## Run the clock here at time_scale. Off when the game sets hours itself.
+@export var drive_time := false
+## Game seconds per real second while drive_time is on.
+@export var time_scale := 60.0
+@export var location: _Location
+
+@export_group("Weather")
+## The climate the automatic weather comes from; empty is a desert.
+@export var climate: _Climate
+## Weather at start (a preset name).
+@export var start_weather: StringName = &"clear"
+## Change the weather by chance as time goes on.
+@export var automatic_weather := true
+## Seed of the weather's dice; 0 picks one at random.
+@export var seed_value := 0
+
+@export_group("Look")
+## LOW to ULTRA: cloud ray-march steps, noise detail, sun shafts, particle counts.
+@export var quality: Quality = Quality.HIGH:
+	set(value):
+		quality = value
+		# Changeable at run time (a settings menu): the sky and the fog follow
+		# at once; rain, snow and dust particle counts on the next start.
+		if _built:
+			_set_noise_textures()
+			_set_quality()
+## Brightness of the daylight sky (sun illuminance in the sky model).
+@export var sun_illuminance := 30.0
+## Height of the ground above sea level, metres: thinner air higher up.
+@export var altitude := 800.0
+## Haze in clear air (Mie): 1 a clean sky, a desert 2 or more.
+@export var base_haze := 1.0
+## Energy of the sun high in a clear sky, and of a full moon.
+@export var sun_energy := 2.4
+@export var moon_energy := 0.24
+## Exposure in full day and in deep night.
+@export var exposure_day := 0.85
+@export var exposure_night := 1.9
+## Color of dust in the air.
+@export var dust_color := Color(0.64, 0.46, 0.29)
+## Colour of the land: the ground below the horizon, and the light it throws up
+## onto cloud bases. Desert brown by default; set green for grassland. Snow
+## cover turns it white, which brightens a snowy sky as in life.
+@export var ground_color := Color(0.42, 0.33, 0.24)
+## Lamps go on below this sun elevation (degrees) and off above the second.
+@export var night_on_deg := 1.0
+@export var night_off_deg := 3.0
+
+@export_group("Scene")
+## The WorldEnvironment to drive; empty makes one.
+@export var world_environment: WorldEnvironment
+## The sun and moon lights to drive; empty makes them.
+@export var sun: DirectionalLight3D
+@export var moon: DirectionalLight3D
+## The camera the rain, snow and dust follow; empty is the viewport's camera.
+@export var camera: Camera3D
+
+@export_group("Sound")
+@export var audio_enabled := true
+## The bus the weather sound goes to.
+@export var audio_bus: StringName = &"Master"
+@export_range(-40.0, 12.0) var audio_volume_db := 0.0
+
+## The weather over time; see SkyforgeWeather.
+var weather: _Weather
+## The environment being driven.
+var environment: Environment
+var sky_material: ShaderMaterial
+var precipitation: _Precipitation
+var dust_particles: _Dust
+var lightning: _Lightning
+var audio: _Audio
+## Wind on the ground now, in real time: direction (unit, on the ground plane)
+## and strength 0 to 1 with gusts.
+var wind_direction := Vector3(1, 0, 0.3).normalized()
+var wind_strength := 0.15
+## Gust level 0 to 1 (how far above the mean wind it blows right now).
+var gust := 0.0
+## Sunlight let through by the clouds now, 0 to 1.
+var sun_visibility := 1.0
+
+var _night := false
+var _night_known := false
+var _indoors := false
+var _cloud_offset := Vector3.ZERO
+var _wind_time := 0.0
+var _gust_noise := FastNoiseLite.new()
+var _map_image: Image
+var _flash := 0.0
+var _flash_direction := Vector3(0, 0.5, -1)
+var _built := false
+## The sky model on the CPU (sun color, sky radiance); see SkyforgeAtmosphere.
+var atmosphere := _Atmosphere.new()
+## Sun light after the air at the camera, and sky radiance at the zenith and
+## the horizon, updated with the sun and the haze.
+var sun_transmittance := Vector3.ONE
+var sky_zenith := Vector3(0.1, 0.2, 0.4)
+var sky_horizon := Vector3(0.3, 0.35, 0.4)
+var _sky_key := Vector4(INF, INF, INF, INF)
+var _noon_luminance := 1.0
+var _noon_light := -1.0
+
+
+func _ready() -> void:
+	if location == null:
+		location = _Location.new()
+	if climate == null:
+		climate = _Presets.desert()
+	_gust_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_gust_noise.frequency = 0.08
+	_gust_noise.seed = seed_value
+	weather = _Weather.new(climate, location, seed_value)
+	weather.automatic = automatic_weather and not Engine.is_editor_hint()
+	weather.weather_changed.connect(func(n: StringName) -> void: weather_changed.emit(n))
+	weather.set_weather_now(start_weather)
+	_build()
+	apply()
+
+
+func _process(delta: float) -> void:
+	if Engine.is_editor_hint():
+		return
+	if drive_time:
+		hours += delta * time_scale / 3600.0
+	_update_wind(delta)
+	var speed := maxf(1.0, time_scale / 60.0 if drive_time else 1.0)
+	_cloud_offset += Vector3(wind_direction.x, 0.0, wind_direction.z) * (4.0 + 22.0 * weather.state.wind) * delta * speed
+	# The clouds slowly change shape as they drift.
+	_cloud_offset.y += 1.5 * delta * speed
+	apply()
+	_flash = move_toward(_flash, 0.0, delta * 6.0)
+	_follow_camera()
+
+
+## Sets light, sky, fog, particles and lamps for the current hours and weather.
+func apply() -> void:
+	if not _built:
+		return
+	weather.advance_to(hours)
+	var state := weather.state
+	var sun_dir := sun_direction()
+	var moon_dir := moon_direction()
+	var elevation := rad_to_deg(asin(clampf(sun_dir.y, -1.0, 1.0)))
+	var moon_elevation := rad_to_deg(asin(clampf(moon_dir.y, -1.0, 1.0)))
+	var illumination := _Clock.moon_illumination(hours, location)
+	var daylight := smoothstep(-12.0, 10.0, elevation)
+	var dusk := exp(-pow((elevation - 1.0) / 6.0, 2.0))
+	sun_visibility = _sun_through_clouds(sun_dir, state)
+	_update_atmosphere(sun_dir, moon_dir, illumination, state)
+	_update_lights(sun_dir, moon_dir, elevation, moon_elevation, illumination, daylight, state)
+	_update_environment(elevation, daylight, dusk, state)
+	_update_sky(sun_dir, moon_dir, illumination, elevation, state)
+	_update_globals(state)
+	if precipitation != null:
+		precipitation.update(state, wind_direction, wind_strength, _indoors, daylight * lerpf(0.6, 1.0, sun_visibility))
+	if dust_particles != null:
+		dust_particles.update(state.dust, wind_strength, wind_direction, daylight, dust_color, _indoors)
+	if lightning != null:
+		lightning.rate = state.lightning
+	if audio != null:
+		audio.update(state, wind_strength, gust, _indoors)
+	_update_night(elevation)
+
+
+## Starts a weather (a preset name), blending over blend_hours (default if < 0).
+func set_weather(preset_name: StringName, blend_hours := -1.0) -> bool:
+	return weather.set_weather(preset_name, blend_hours)
+
+
+## Sets a weather at once, with no blend.
+func set_weather_now(preset_name: StringName) -> bool:
+	var ok := weather.set_weather_now(preset_name)
+	apply()
+	# No flakes or drops of the old weather left in the air.
+	if precipitation != null:
+		precipitation.clear()
+	return ok
+
+
+## Tells Skyforge whether the camera is inside a building: rain, snow and dust
+## stop, the sky lights the room less, and the outdoor sound is muffled.
+func set_indoors(indoors: bool) -> void:
+	_indoors = indoors
+	apply()
+
+
+func is_indoors() -> bool:
+	return _indoors
+
+
+## True between dusk and dawn (see night_on_deg and night_off_deg).
+func is_night() -> bool:
+	return _night
+
+
+## Unit vector towards the sun now, in world space.
+func sun_direction() -> Vector3:
+	return (_basis() * _Clock.sun_direction(hours, location)).normalized()
+
+
+## Unit vector towards the moon now, in world space.
+func moon_direction() -> Vector3:
+	return (_basis() * _Clock.moon_direction(hours, location)).normalized()
+
+
+func _basis() -> Basis:
+	return global_basis.orthonormalized() if is_inside_tree() else basis.orthonormalized()
+
+
+## The sun's elevation above the horizon in degrees now.
+func sun_elevation_deg() -> float:
+	return _Clock.sun_elevation_deg(hours, location)
+
+
+## Wind as a vector on the ground plane, its length 0 to 1.
+func wind_vector() -> Vector3:
+	return wind_direction * wind_strength
+
+
+## Lights the sky for a lightning strike (called by the lightning node).
+func flash_sky(direction: Vector3, strength: float) -> void:
+	_flash = maxf(_flash, strength)
+	_flash_direction = direction
+
+
+func _build() -> void:
+	if world_environment == null:
+		world_environment = WorldEnvironment.new()
+		world_environment.name = "WorldEnvironment"
+		add_child(world_environment)
+	if world_environment.environment == null:
+		world_environment.environment = Environment.new()
+	environment = world_environment.environment
+	sky_material = ShaderMaterial.new()
+	sky_material.shader = SKY_SHADER
+	var sky := Sky.new()
+	sky.sky_material = sky_material
+	environment.sky = sky
+	environment.background_mode = Environment.BG_SKY
+	_set_noise_textures()
+	if sun == null:
+		sun = _make_light("Sun", true)
+	if moon == null:
+		moon = _make_light("Moon", false)
+	for light in [sun, moon]:
+		light.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
+	_set_quality()
+	if not Engine.is_editor_hint():
+		precipitation = _Precipitation.new()
+		precipitation.name = "Precipitation"
+		precipitation.quality = quality
+		add_child(precipitation)
+		dust_particles = _Dust.new()
+		dust_particles.name = "Dust"
+		dust_particles.quality = quality
+		add_child(dust_particles)
+		lightning = _Lightning.new()
+		lightning.name = "Lightning"
+		lightning.skyforge = self
+		lightning.seed_value = seed_value
+		add_child(lightning)
+		if audio_enabled:
+			audio = _Audio.new()
+			audio.name = "Audio"
+			audio.parent_bus = audio_bus
+			audio.volume_db = audio_volume_db
+			add_child(audio)
+			lightning_struck.connect(audio.thunder)
+	_built = true
+
+
+func _make_light(light_name: String, shadows: bool) -> DirectionalLight3D:
+	var light := DirectionalLight3D.new()
+	light.name = light_name
+	light.shadow_enabled = shadows
+	light.light_angular_distance = 0.5
+	light.shadow_bias = 0.04
+	light.shadow_normal_bias = 1.2
+	light.directional_shadow_max_distance = 220.0
+	light.directional_shadow_blend_splits = true
+	add_child(light)
+	return light
+
+
+func _set_noise_textures() -> void:
+	var shape := FastNoiseLite.new()
+	shape.noise_type = FastNoiseLite.TYPE_PERLIN
+	shape.fractal_type = FastNoiseLite.FRACTAL_FBM
+	shape.fractal_octaves = 5
+	shape.frequency = 0.045 * 64.0 / [64, 96, 128, 128][quality]
+	shape.seed = 11
+	var shape_texture := NoiseTexture3D.new()
+	var shape_size: int = [64, 96, 128, 128][quality]
+	shape_texture.width = shape_size
+	shape_texture.height = shape_size
+	shape_texture.depth = shape_size
+	shape_texture.seamless = true
+	shape_texture.noise = shape
+	var detail := FastNoiseLite.new()
+	detail.noise_type = FastNoiseLite.TYPE_CELLULAR
+	detail.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	detail.fractal_type = FastNoiseLite.FRACTAL_FBM
+	detail.fractal_octaves = 3
+	detail.frequency = 0.09 * 32.0 / [32, 48, 64, 64][quality]
+	detail.seed = 23
+	var detail_texture := NoiseTexture3D.new()
+	var detail_size: int = [32, 48, 64, 64][quality]
+	detail_texture.width = detail_size
+	detail_texture.height = detail_size
+	detail_texture.depth = detail_size
+	detail_texture.seamless = true
+	detail_texture.noise = detail
+	var map := FastNoiseLite.new()
+	map.noise_type = FastNoiseLite.TYPE_PERLIN
+	map.fractal_type = FastNoiseLite.FRACTAL_FBM
+	map.fractal_octaves = 5
+	map.frequency = 0.012
+	map.seed = 37
+	var map_texture := NoiseTexture2D.new()
+	map_texture.width = 256
+	map_texture.height = 256
+	map_texture.seamless = true
+	map_texture.noise = map
+	map_texture.changed.connect(func() -> void: _map_image = map_texture.get_image())
+	sky_material.set_shader_parameter(&"cloud_shape", shape_texture)
+	sky_material.set_shader_parameter(&"cloud_detail", detail_texture)
+	sky_material.set_shader_parameter(&"cloud_map", map_texture)
+
+
+func _set_quality() -> void:
+	var sky := environment.sky
+	# cloud steps, light steps, atmosphere steps
+	var settings: Array = [[24, 3, 8], [40, 4, 12], [64, 6, 16], [96, 6, 24]][quality]
+	# The radiance cubemap only lights the scene and its reflections: it is
+	# updated over several frames (the sky changes slowly; lightning lifts the
+	# ambient energy directly), and only ULTRA keeps it at 256.
+	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
+	sky.radiance_size = Sky.RADIANCE_SIZE_256 if quality == Quality.ULTRA else Sky.RADIANCE_SIZE_128
+	sky_material.set_shader_parameter(&"cloud_steps", settings[0])
+	sky_material.set_shader_parameter(&"cloud_light_steps", settings[1])
+	sky_material.set_shader_parameter(&"atmosphere_steps", settings[2])
+	sky_material.set_shader_parameter(&"crepuscular", quality >= Quality.MEDIUM)
+
+
+## Runs the CPU sky model when the sun or the haze has changed enough to show.
+func _update_atmosphere(sun_dir: Vector3, moon_dir: Vector3, illumination: float, state: _Preset) -> void:
+	var mie := base_haze + state.haze * 2.0 + state.fog * 4.0 + state.dust * 3.0 + state.dust * state.dust * 7.0 + state.rain * 2.0
+	var key := Vector4(sun_dir.x, sun_dir.y, sun_dir.z, mie)
+	if key.distance_to(_sky_key) < 0.0015 and _noon_luminance != 1.0:
+		return
+	_sky_key = key
+	atmosphere.mie_scale = mie
+	atmosphere.altitude = altitude
+	if _noon_luminance == 1.0:
+		_noon_luminance = maxf(_luminance(atmosphere.sun_transmittance(Vector3.UP)), 0.01)
+	sun_transmittance = atmosphere.sun_transmittance(sun_dir)
+	var night := Vector3(0.0035, 0.0055, 0.013)
+	sky_zenith = atmosphere.radiance(Vector3.UP, sun_dir, sun_illuminance) + night
+	sky_horizon = atmosphere.horizon_radiance(sun_dir, sun_illuminance) + night * 2.0
+	if sun_dir.y < -0.15 and moon_dir.y > -0.1:
+		var moon_e := sun_illuminance * 0.003 * illumination * smoothstep(-0.15, -0.3, sun_dir.y)
+		sky_zenith += atmosphere.radiance(Vector3.UP, moon_dir, moon_e)
+		sky_horizon += atmosphere.horizon_radiance(moon_dir, moon_e)
+
+
+## The scene light at a clear noon, the reference the exposure adapts from.
+func _noon_scene_light() -> float:
+	if _noon_light < 0.0:
+		var mie := atmosphere.mie_scale
+		atmosphere.mie_scale = base_haze
+		var noon := atmosphere.radiance(Vector3.UP, Vector3(0.0, 1.0, 0.0), sun_illuminance)
+		atmosphere.mie_scale = mie
+		_noon_light = sun_energy * 0.25 + _luminance(noon) * 2.0
+	return _noon_light
+
+
+static func _luminance(v: Vector3) -> float:
+	return v.x * 0.2126 + v.y * 0.7152 + v.z * 0.0722
+
+
+func _update_wind(delta: float) -> void:
+	_wind_time += delta
+	var state := weather.state
+	var n := _gust_noise.get_noise_1d(_wind_time * 10.0) * 0.5 + 0.5
+	var n2 := _gust_noise.get_noise_1d(_wind_time * 37.0 + 100.0) * 0.5 + 0.5
+	gust = clampf(pow(n, 1.6) * 1.4 + n2 * 0.25 - 0.2, 0.0, 1.0) * state.gustiness
+	wind_strength = clampf(state.wind * (0.75 + 0.5 * gust), 0.0, 1.0)
+	var turn := 0.25 * sin(hours * 0.7) + 0.12 * (_gust_noise.get_noise_1d(_wind_time * 2.0 + 50.0))
+	wind_direction = Vector3(1, 0, 0.3).normalized().rotated(Vector3.UP, turn)
+
+
+## How stormy the cloud deck is, 0 to 1: a deep, dark cloud. Snow falls from
+## deep cloud too, but nimbostratus is paler and its light even, and the snow
+## on the ground lights it from below, so snow counts for less.
+static func _storm(state: _Preset) -> float:
+	return smoothstep(0.75, 1.0, state.cloud_density) * smoothstep(0.85, 1.0, state.cloud_coverage) * (1.0 - 0.75 * state.snow)
+
+
+## How much sunlight gets through the clouds towards the sun right now, from
+## the same coverage map the sky draws, so shadows come and go with the clouds.
+func _sun_through_clouds(sun_dir: Vector3, state: _Preset) -> float:
+	var cover := state.cloud_coverage
+	# A full deck of thick cloud lets no direct sunlight through: only the
+	# diffuse light, and no sharp shadows.
+	var thick := smoothstep(0.55, 1.0, cover) * smoothstep(0.2, 0.7, state.cloud_density)
+	var local := 0.0
+	if _map_image != null and sun_dir.y > 0.02:
+		var origin := _camera_position()
+		var mid := 3000.0
+		var p := origin + sun_dir * (mid / sun_dir.y) + _cloud_offset
+		var uv := Vector2(p.x, p.z) * 0.000038
+		var size := _map_image.get_size()
+		var px := Vector2i(posmod(int(uv.x * size.x), size.x), posmod(int(uv.y * size.y), size.y))
+		var map := _map_image.get_pixelv(px).r
+		var local_cover := clampf(cover * 1.25 * (0.7 + map * 1.1), 0.0, 1.0)
+		local = smoothstep(0.3, 0.7, local_cover)
+	var blocked := clampf(maxf(thick, local * (0.5 + 0.5 * state.cloud_density)), 0.0, 1.0)
+	return lerpf(1.0, lerpf(0.12, 0.0, smoothstep(0.9, 1.0, cover)), blocked)
+
+
+func _update_lights(sun_dir: Vector3, moon_dir: Vector3, elevation: float, moon_elevation: float,
+		illumination: float, daylight: float, state: _Preset) -> void:
+	# The sun's color and strength come from the air it crosses (the sky model):
+	# white at noon, gold and then red at the horizon, gone in the earth's shadow.
+	var t := sun_transmittance
+	var top := maxf(maxf(t.x, t.y), maxf(t.z, 1e-5))
+	var sun_color := Color(t.x / top, t.y / top, t.z / top)
+	sun_color = sun_color.lerp(Color(0.8, 0.85, 0.95), (1.0 - sun_visibility) * 0.6)
+	# A dust storm is a wall of dust low down: it dims and tints the sun far
+	# more than the thin haze of the sky model.
+	sun_color = sun_color.lerp(dust_color.lerp(Color(1, 0.9, 0.75), 0.4), state.dust * 0.8)
+	sun.light_color = sun_color
+	var through_air := clampf(_luminance(t) / _noon_luminance, 0.0, 1.2)
+	sun.light_energy = sun_energy * through_air * sun_visibility * lerpf(1.0, 0.5, state.fog) * lerpf(1.0, 0.25, state.dust) * smoothstep(-1.0, 1.5, elevation)
+	sun.visible = sun.light_energy > 0.001
+	_aim(sun, sun_dir)
+	var moon_up := smoothstep(-1.0, 8.0, moon_elevation)
+	moon.light_color = Color(0.62, 0.72, 1.0)
+	moon.light_energy = moon_energy * maxf(illumination, 0.12) * moon_up * (1.0 - daylight) \
+			* lerpf(1.0, 0.3, state.dust) * lerpf(1.0, 0.15, smoothstep(0.5, 1.0, state.cloud_coverage) * state.cloud_density)
+	moon.light_energy += _flash * 2.5
+	moon.visible = moon.light_energy > 0.002
+	if _flash > 0.01:
+		_aim(moon, _flash_direction)
+	else:
+		_aim(moon, moon_dir)
+	sun.shadow_enabled = sun.visible
+	moon.shadow_enabled = moon.visible and not sun.visible
+
+
+func _update_environment(elevation: float, daylight: float, dusk: float, state: _Preset) -> void:
+	var env := environment
+	var night_floor := Color(0.055, 0.075, 0.14)
+	var sky_share := lerpf(0.5, 1.0, daylight)
+	var ambient_energy := (1.0 + 0.5 * dusk) * lerpf(1.0, 0.55, _storm(state))
+	# Exposure follows the light in the scene (sun plus sky), as an eye or a
+	# camera adapts, but only part of the way, so dusk and storms stay moody.
+	var cloud_grey_light := lerpf(1.0, 0.5, smoothstep(0.5, 1.0, state.cloud_coverage) * state.cloud_density)
+	var scene_light := sun.light_energy * 0.25 + _luminance(sky_zenith) * 2.0 * cloud_grey_light
+	var target := exposure_day * sqrt(_noon_scene_light() / maxf(scene_light, 0.0005))
+	# By day the eye opens at most to 1.3; only the night gets the full range.
+	var storm := _storm(state)
+	# In falling snow the eye adapts further: the air and ground are white.
+	var day_open := lerpf(1.3, 1.0, storm) + 0.5 * state.snow
+	var exposure := clampf(target, exposure_day * 0.85, lerpf(exposure_night, day_open, daylight))
+	if _indoors:
+		sky_share = 0.25
+		night_floor = Color(0.035, 0.032, 0.03)
+		ambient_energy = lerpf(0.4, 0.55, daylight)
+		exposure *= 1.3
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_color = night_floor.lerp(dust_color * 0.5, state.dust * daylight)
+	env.ambient_light_sky_contribution = sky_share
+	env.ambient_light_energy = ambient_energy + _flash * 1.5
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_exposure = exposure
+	# Fog: haze by day, morning mist, ground fog, rain and snow, the dust wall.
+	var clock := _Clock.clock_hours(hours)
+	var morning := exp(-pow((clock - 7.0) / 1.6, 2.0))
+	var density := lerpf(0.0009, 0.00055, daylight) + 0.0008 * morning * (0.4 + state.haze)
+	# Dust thickens fast only towards a storm: a windy day is clear near by.
+	density += state.haze * 0.0006 + state.fog * 0.032 + state.dust * state.dust * 0.028
+	# Snow cuts the view far more than rain, and the more so the heavier:
+	# about 1.5 km in light snow, 500 m moderate, 150 m heavy.
+	density += state.rain * 0.0045 + state.snow * 0.002 + state.snow * state.snow * 0.016
+	# Fog in the sky's own units: the horizon radiance of the sky model, so the
+	# haze matches the sky at every hour; grey under cloud, ochre in dust.
+	var storm_dark := lerpf(1.0, 0.35, _storm(state))
+	# Under snow cover the deck is lit from below by the white ground: less dark.
+	# Falling snow brightens the air itself; snow on the ground more.
+	var snow_lit := state.snow * (0.5 + 0.5 * weather.snow_cover)
+	var cloud_shade := lerpf(1.0, 0.45, smoothstep(0.5, 1.0, state.cloud_coverage) * state.cloud_density * (1.0 - 0.6 * snow_lit))
+	var level := _luminance(sky_horizon) * lerpf(1.0, 0.75, 1.0 - sun_visibility) * storm_dark * cloud_shade
+	var fog_color := Color(sky_horizon.x, sky_horizon.y, sky_horizon.z)
+	var cloud_grey := smoothstep(0.5, 1.0, state.cloud_coverage) * state.cloud_density
+	fog_color = fog_color.lerp(Color(0.9, 0.93, 1.0) * level, cloud_grey * 0.7)
+	# Fog and falling snow: a white veil. Snow lit by snow is brighter still.
+	var veil := lerpf(0.42, 0.8, snow_lit)
+	fog_color = fog_color.lerp(Color(0.95, 0.97, 1.0) * level * veil, maxf(state.fog, state.snow) * 0.9)
+	fog_color = fog_color.lerp(Color(0.82, 0.87, 0.95) * level * 0.8, state.rain * 0.6)
+	fog_color = fog_color.lerp(dust_color * level * 1.3, state.dust)
+	if _indoors:
+		density *= 0.12
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_density = density
+	env.fog_light_color = fog_color
+	env.fog_light_energy = 1.0 + _flash * 2.0
+	env.fog_sun_scatter = lerpf(0.15, 0.6, state.dust) * daylight * sun_visibility
+	var thick_air := maxf(maxf(state.dust * state.dust, state.fog), maxf(state.rain * 0.6, state.snow))
+	env.fog_aerial_perspective = lerpf(0.55, 0.0, thick_air)
+	# The fog veils the sky only in fog, dust and snow: in rain the cloud
+	# bases and the rain shafts of the sky shader show through.
+	var thick_sky := maxf(maxf(state.dust, state.fog), maxf(state.rain * 0.25, state.snow))
+	env.fog_sky_affect = lerpf(0.12, 1.0, thick_sky)
+	# Volumetric fog: the weather's thick air, and on HIGH and ULTRA a thin haze
+	# all day, so the sun throws shafts past buildings and through dust.
+	var shafts := quality >= Quality.HIGH
+	var thin := (0.0004 * (0.5 + state.haze) + 0.0007 * morning) * daylight if shafts else 0.0
+	var volumetric := (thick_air > 0.05 or thin > 0.0) and not _indoors and quality != Quality.LOW
+	env.volumetric_fog_enabled = volumetric
+	if volumetric:
+		var albedo := Color(0.85, 0.87, 0.9).lerp(dust_color, clampf(state.dust / maxf(thick_air, 0.001), 0.0, 1.0))
+		# Falling snow scatters nearly all the light it meets: a bright veil.
+		albedo = albedo.lerp(Color(0.96, 0.97, 0.99), state.snow)
+		env.volumetric_fog_density = 0.014 * thick_air + thin
+		env.volumetric_fog_albedo = albedo
+		env.volumetric_fog_anisotropy = lerpf(0.6, 0.5, thick_air)
+		env.volumetric_fog_length = 160.0 if quality == Quality.ULTRA else 110.0
+		env.volumetric_fog_ambient_inject = maxf(lerpf(0.15, 0.5, clampf(thick_air * 4.0, 0.0, 1.0)), maxf(state.snow * 1.2, state.fog))
+		# The volumetric fog veils distant ground fully; in thick weather it
+		# veils the sky as much, or far hills would stand out darker than the
+		# sky behind them. In clear air the sky draws its own haze.
+		env.volumetric_fog_sky_affect = smoothstep(0.1, 0.6, thick_air)
+	env.ssao_enabled = quality != Quality.LOW
+	env.glow_enabled = true
+	env.glow_intensity = 0.35
+	env.glow_bloom = 0.03
+	env.glow_hdr_threshold = 1.4
+
+
+func _update_sky(sun_dir: Vector3, moon_dir: Vector3, illumination: float, elevation: float, state: _Preset) -> void:
+	var m := sky_material
+	m.set_shader_parameter(&"sun_direction", sun_dir)
+	m.set_shader_parameter(&"moon_direction", moon_dir)
+	m.set_shader_parameter(&"moon_illumination", illumination)
+	m.set_shader_parameter(&"sun_transmittance", sun_transmittance)
+	m.set_shader_parameter(&"sky_zenith", sky_zenith)
+	m.set_shader_parameter(&"sky_horizon", sky_horizon)
+	m.set_shader_parameter(&"mie_scale", atmosphere.mie_scale)
+	m.set_shader_parameter(&"sun_illuminance", sun_illuminance)
+	m.set_shader_parameter(&"altitude", altitude)
+	m.set_shader_parameter(&"wind_direction", Vector2(wind_direction.x, wind_direction.z))
+	m.set_shader_parameter(&"cloud_coverage", state.cloud_coverage)
+	m.set_shader_parameter(&"cloud_density", state.cloud_density)
+	m.set_shader_parameter(&"cloud_puff", state.cloud_puff)
+	m.set_shader_parameter(&"cloud_offset", _cloud_offset)
+	m.set_shader_parameter(&"dust", state.dust)
+	m.set_shader_parameter(&"dust_color", dust_color)
+	m.set_shader_parameter(&"haze", maxf(state.haze, state.fog))
+	m.set_shader_parameter(&"cirrus", state.cirrus)
+	m.set_shader_parameter(&"towers", state.towers)
+	m.set_shader_parameter(&"storm", _storm(state))
+	# A rainbow while rain is passing and the sun breaks through behind it.
+	m.set_shader_parameter(&"rainbow", smoothstep(0.02, 0.2, state.rain) * smoothstep(0.85, 0.5, state.cloud_coverage)
+			* sun_visibility * smoothstep(0.0, 4.0, elevation) * (1.0 - state.dust))
+	m.set_shader_parameter(&"rain", maxf(state.rain, state.snow * 0.6))
+	m.set_shader_parameter(&"ground_albedo", ground_color.lerp(Color(0.82, 0.84, 0.88), weather.snow_cover))
+	m.set_shader_parameter(&"flash", _flash)
+	m.set_shader_parameter(&"flash_direction", _flash_direction)
+
+
+func _update_globals(_state: _Preset) -> void:
+	_set_global(GLOBAL_WIND, RenderingServer.GLOBAL_VAR_TYPE_VEC4,
+			Vector4(wind_direction.x, wind_direction.z, wind_strength, gust))
+	_set_global(GLOBAL_WETNESS, RenderingServer.GLOBAL_VAR_TYPE_FLOAT, weather.wetness)
+	_set_global(GLOBAL_SNOW, RenderingServer.GLOBAL_VAR_TYPE_FLOAT, weather.snow_cover)
+
+
+static var _globals_added: Dictionary = {}
+
+
+## Sets a global shader parameter, adding it the first time unless the project
+## already declares it (Project Settings > Shader Globals).
+static func _set_global(param: StringName, type: int, value: Variant) -> void:
+	if not _globals_added.has(param):
+		_globals_added[param] = true
+		if not ProjectSettings.has_setting("shader_globals/" + String(param)):
+			RenderingServer.global_shader_parameter_add(param, type, value)
+			return
+	RenderingServer.global_shader_parameter_set(param, value)
+
+
+func _update_night(elevation: float) -> void:
+	var night := _night
+	if not _night_known:
+		night = elevation < (night_on_deg + night_off_deg) / 2.0
+	elif elevation < night_on_deg:
+		night = true
+	elif elevation > night_off_deg:
+		night = false
+	if _night_known and night == _night:
+		return
+	_night = night
+	_night_known = true
+	night_changed.emit(_night)
+
+
+func _follow_camera() -> void:
+	var at := _camera_position()
+	if precipitation != null:
+		precipitation.follow(at)
+	if dust_particles != null:
+		dust_particles.global_position = at
+
+
+func _camera_position() -> Vector3:
+	var cam := camera if camera != null else (get_viewport().get_camera_3d() if is_inside_tree() else null)
+	return cam.global_position if cam != null else Vector3.ZERO
+
+
+func _aim(light: DirectionalLight3D, towards: Vector3) -> void:
+	var forward := -towards.normalized()
+	var up := Vector3.UP if absf(forward.y) < 0.999 else Vector3.FORWARD
+	light.global_basis = Basis.looking_at(forward, up)

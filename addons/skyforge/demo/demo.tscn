@@ -1,0 +1,59 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://addons/skyforge/demo/demo.gd" id="1_demo"]
+[ext_resource type="Script" path="res://addons/skyforge/skyforge.gd" id="2_skyforge"]
+[ext_resource type="Shader" path="res://addons/skyforge/shaders/skyforge_ground_example.gdshader" id="3_ground"]
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_ground"]
+size = Vector2(2000, 2000)
+
+[sub_resource type="ShaderMaterial" id="Material_ground"]
+shader = ExtResource("3_ground")
+
+[sub_resource type="BoxMesh" id="BoxMesh_block"]
+size = Vector3(8, 6, 10)
+
+[sub_resource type="StandardMaterial3D" id="Material_block"]
+albedo_color = Color(0.55, 0.5, 0.45, 1)
+
+[node name="Demo" type="Node3D"]
+script = ExtResource("1_demo")
+
+[node name="Skyforge" type="Node3D" parent="."]
+script = ExtResource("2_skyforge")
+hours = 15.0
+drive_time = true
+time_scale = 240.0
+start_weather = &"fair"
+
+[node name="Ground" type="MeshInstance3D" parent="."]
+mesh = SubResource("PlaneMesh_ground")
+surface_material_override/0 = SubResource("Material_ground")
+
+[node name="Block1" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12, 3, -20)
+mesh = SubResource("BoxMesh_block")
+surface_material_override/0 = SubResource("Material_block")
+
+[node name="Block2" type="MeshInstance3D" parent="."]
+transform = Transform3D(0.8, 0, 0.6, 0, 1, 0, -0.6, 0, 0.8, 10, 3, -28)
+mesh = SubResource("BoxMesh_block")
+surface_material_override/0 = SubResource("Material_block")
+
+[node name="Roof" type="MeshInstance3D" parent="."]
+transform = Transform3D(1.4, 0, 0, 0, 0.05, 0, 0, 0, 0.8, 10, 3.2, -8)
+mesh = SubResource("BoxMesh_block")
+surface_material_override/0 = SubResource("Material_block")
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.7, 0)
+fov = 70.0
+far = 20000.0
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="Label" type="Label" parent="UI"]
+offset_left = 16.0
+offset_top = 12.0
+offset_right = 900.0
+offset_bottom = 60.0

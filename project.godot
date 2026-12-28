@@ -1,0 +1,35 @@
+; Skyforge demo project. Open this folder in Godot 4.8 or later; the demo
+; scene runs at once. To use Skyforge in your own game, copy addons/skyforge.
+
+config_version=5
+
+[application]
+
+config/name="Skyforge"
+config/description="Procedural sky and weather for Godot 4, made in code."
+run/main_scene="res://addons/skyforge/demo/demo.tscn"
+config/features=PackedStringArray("4.8", "Forward Plus")
+config/icon="res://addons/skyforge/icon.svg"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/skyforge/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+
+[shader_globals]
+
+skyforge_wind={
+"type": "vec4",
+"value": Vector4(1, 0, 0, 0)
+}
+skyforge_wetness={
+"type": "float",
+"value": 0.0
+}
+skyforge_snow={
+"type": "float",
+"value": 0.0
+}
