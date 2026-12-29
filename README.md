@@ -20,14 +20,17 @@ Everything is made in code: **no textures, no models, no sound files.**
 
 | | |
 |---|---|
-| ![A double rainbow as the rain passes](docs/screenshots/skyforge-05-rainbow-after-rain.jpg) | ![Thunderstorm with rain and a wet ground](docs/screenshots/skyforge-08-thunderstorm.jpg) |
+| ![A double rainbow as the rain passes](docs/screenshots/skyforge-05-rainbow-after-rain.jpg) | ![A lightning strike in a thunderstorm, over wet ground](docs/screenshots/skyforge-08-thunderstorm.jpg) |
 | ![A fair afternoon with cirrus](docs/screenshots/skyforge-02-fair-afternoon.jpg) | ![Sunrise through the morning haze](docs/screenshots/skyforge-04-sunrise.jpg) |
 | ![The 22° ice halo in a high veil](docs/screenshots/skyforge-06-ice-halo.jpg) | ![An overcast deck](docs/screenshots/skyforge-07-overcast.jpg) |
 | ![A dust storm](docs/screenshots/skyforge-09-dust-storm.jpg) | ![Light snow and fresh snow cover](docs/screenshots/skyforge-10-light-snow.jpg) |
 | ![A field of cumulus near the sun](docs/screenshots/skyforge-03-cumulus-field.jpg) | ![Stars and the Milky Way](docs/screenshots/skyforge-11-night-sky.jpg) |
 
 All shots come from the demo scene in this repository: only Skyforge and a
-plain ground, at ULTRA quality, 1920×1080.
+plain ground, at ULTRA quality, 1920×1080. They are stills of a live scene:
+the clouds drift and change shape as they go, rain and snow fall, every
+lightning bolt is built fresh, and the weather blends from one kind to the
+next as the sun, the moon and the stars move with the clock.
 
 ## Try it
 
@@ -45,6 +48,8 @@ Keys:
 
 1. Copy `addons/skyforge` into your project.
 2. Add a **Skyforge** node to your 3D scene.
+
+Skyforge needs the **Forward+** renderer, the default for desktop projects.
 
 The full guide is in [addons/skyforge/README.md](addons/skyforge/README.md). It covers:
 - the features;

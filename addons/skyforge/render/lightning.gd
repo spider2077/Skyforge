@@ -31,10 +31,11 @@ func _ready() -> void:
 		_rng.randomize()
 	_material = StandardMaterial3D.new()
 	_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_material.albedo_color = Color(0.85, 0.88, 1.0)
-	_material.emission_enabled = true
-	_material.emission = Color(0.7, 0.75, 1.0)
-	_material.emission_energy_multiplier = 18.0
+	# A storm's rain and mist hide a lamp within a few hundred metres, but a
+	# bolt is so bright that it shows through kilometres of them. Drawn in the
+	# fog it would take the fog's colour, so the fog leaves it alone, and it
+	# dims with its distance instead (strike()).
+	_material.disable_fog = true
 	_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	bolt = MeshInstance3D.new()
 	bolt.name = "Bolt"
@@ -84,6 +85,11 @@ func strike(at: Variant = null, ground: Variant = null) -> Vector3:
 	var cloud_base := 1400.0
 	_direction = (position_value + Vector3(0, cloud_base * 0.6, 0) - origin).normalized()
 	_strength = clampf(1.4 - distance / 9000.0, 0.25, 1.2) * (1.0 if reaches_ground else 0.55)
+	# A bolt is far brighter than anything round it. An unshaded material draws
+	# only its albedo (Godot skips its emission), so the light goes in the
+	# albedo: the sky's flash colour in linear light, well above white so that
+	# it glows, encoded for Godot, which reads the albedo as sRGB.
+	_material.albedo_color = Color((Color(0.75, 0.8, 1.0) * 8.0 * _strength).linear_to_srgb(), 1.0)
 	if reaches_ground:
 		bolt.mesh = _build_bolt(position_value + Vector3(0, cloud_base, 0), position_value, distance)
 	else:

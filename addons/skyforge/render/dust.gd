@@ -71,9 +71,12 @@ func update(dust: float, wind: float, wind_direction: Vector3, light: float, col
 	var grit_amount := 0.0 if indoors else clampf(dust * 1.2 + maxf(wind - 0.6, 0.0) * 0.6, 0.0, 1.0)
 	_set_amount(haze, haze_amount, wind_direction * (2.0 + 9.0 * wind))
 	_set_amount(grit, grit_amount, wind_direction * (6.0 + 18.0 * wind) + Vector3(0, 0.4, 0))
-	var lit := color * lerpf(0.05, 1.0, light)
-	_haze_material.set_shader_parameter(&"tint", Color(lit, 0.12))
-	_grit_material.set_shader_parameter(&"tint", Color(lit * 0.85, 0.75))
+	# The dust's light falls off with the daylight (as its square), to the
+	# faint floor the land keeps in a dust storm at night. Worked out in linear
+	# light; the tint goes over as a Color, which Godot decodes from sRGB.
+	var lit := color.srgb_to_linear() * lerpf(0.009, 1.0, light * light)
+	_haze_material.set_shader_parameter(&"tint", Color(lit.linear_to_srgb(), 0.12))
+	_grit_material.set_shader_parameter(&"tint", Color((lit * 0.7).linear_to_srgb(), 0.75))
 
 
 func _set_amount(particles: GPUParticles3D, amount: float, velocity: Vector3) -> void:

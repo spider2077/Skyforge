@@ -131,6 +131,10 @@ rain and thunder are synthesized while the game starts.
 
 ## Install
 
+Skyforge needs the Forward+ renderer, the default for desktop projects. On the
+Mobile renderer the clouds come out in black and orange bands, and on the
+Compatibility renderer the sky stays black.
+
 1. Copy `addons/skyforge` into your project.
 2. Optionally, enable it in **Project > Project Settings > Plugins**. The
    `Skyforge` node works without that.
@@ -224,6 +228,22 @@ func _on_entered_building() -> void:
   - `dust_billows` (0 to 2): how strongly a dust storm rolls in shaded
     billows; 0 is an even wall of dust.
 
+### Colours
+
+Skyforge works out its light in linear units, as a renderer does: the sky,
+the sun's colour from the air it crosses, the fog in the sky's own units.
+Godot reads the colour of a light, of the ambient light, of the fog and of the
+volumetric fog's albedo as sRGB, as its colour picker shows it, and so does a
+`Color` handed to a shader; a `Vector3` or `Vector4` goes over as it is. So
+Skyforge encodes its light as sRGB when it hands it over, and the land and the
+clouds take the sun's light in the same colour. The colours you set,
+`ground_color` and `dust_color`, are sRGB, as the colour picker shows them.
+
+If your own code uses `sun.light_color`, hand it to Godot as it is: as the
+colour of a light or a material, or as a `Color` shader parameter, Godot
+decodes it. Decode it with `srgb_to_linear()` only to work with it in linear
+light, or to pass it to a shader as a `Vector3`.
+
 ### Shader globals
 
 Skyforge sets three global shader parameters every frame. A material can use
@@ -252,17 +272,18 @@ Settings > Shader Globals**.
 the scene is updated over several frames at every tier, and is 256 px only on
 ULTRA.
 
-GPU time of a whole game frame at 1920×1080 on an RTX 3090, town scene
-included, across 20 capture shots (every weather, by day and by night):
+GPU time of a whole frame at 1920×1080 on an RTX 3090, in a full game scene,
+across 20 capture shots (every weather, by day and by night):
 
 | Setting | GPU ms a frame |
 |---|---|
 | LOW | 1.7 to 3.5 |
 | MEDIUM | 2.3 to 5.3 |
 | HIGH | 3.2 to 7.6 |
-| ULTRA | 3.7 to 8.7 |
+| ULTRA | 3.5 to 8.1 |
 
-The same shot varies by about 0.5 ms from one run to the next.
+LOW to HIGH were measured with 0.2.0 and ULTRA with 0.3.0. The same shot
+varies by about 0.5 ms from one run to the next.
 
 What keeps it cheap:
 - sunlight through the air is computed in closed form (the Chapman function),

@@ -44,8 +44,9 @@ uniform float sun_size = 0.0093;
 uniform float moon_size = 0.0091;
 uniform vec4 ground_albedo : source_color = vec4(0.42, 0.33, 0.24, 1.0);
 // The night sky's own glow (airglow, starlight, the far towns), as linear
-// radiance like the rest of the sky: no colour hint, which would read it as
-// sRGB and darken it more than tenfold.
+// radiance like the rest of the sky. Skyforge hands it over as a Vector4,
+// which Godot passes as it is: a Color would be read as sRGB, with or
+// without a colour hint, and darkened more than tenfold.
 uniform vec4 night_color = vec4(0.0035, 0.0055, 0.013, 1.0);
 uniform float star_brightness = 1.0;
 // The Milky Way's brightness: 1 as long exposures show it under a dark sky,
