@@ -2,10 +2,12 @@
 
 **Procedural sky and weather for Godot 4.** Add one node and you get:
 - a physically based sky;
-- volumetric clouds with storm towers, supercells and cirrus;
+- volumetric clouds that live: each cumulus forms, grows and dissolves in
+  its own time, and storm towers rise, spread their anvils and decay;
+  supercells and cirrus;
 - the sun, the moon, the stars, the Milky Way and the aurora;
-- fog that burns off, rain, light to heavy snow, hail, billowing dust storms
-  and lightning;
+- fog that drifts in patches and burns off, rain, light to heavy snow, hail,
+  billowing dust storms and lightning;
 - the sound of the weather.
 
 It works in any kind of game.
@@ -28,9 +30,10 @@ Everything is made in code: **no textures, no models, no sound files.**
 
 All shots come from the demo scene in this repository: only Skyforge and a
 plain ground, at ULTRA quality, 1920×1080. They are stills of a live scene:
-the clouds drift and change shape as they go, rain and snow fall, every
-lightning bolt is built fresh, and the weather blends from one kind to the
-next as the sun, the moon and the stars move with the clock.
+the clouds drift, each forming, growing and dissolving in its own time, the
+fog drifts in patches, rain and snow fall, every lightning bolt is built
+fresh, and the weather blends from one kind to the next as the sun, the moon
+and the stars move with the clock.
 
 ## Try it
 

@@ -6,8 +6,9 @@ rain, snow, hail, dust storms, lightning and the sound of the weather.
 
 Everything is made in code: **no textures, no models, no sound files.** The
 noise for the clouds is generated at start, the rain and snow are drawn by small
-shaders, the lightning bolts are built fresh for every strike, and the wind,
-rain and thunder are synthesized while the game starts.
+shaders, the lightning bolts are built fresh for every strike, the wind and
+rain are synthesized while the game starts, and the thunder is synthesized
+anew in the background as the strikes use it.
 
 > Made with **Claude Opus** (Anthropic's AI model): the code, shaders, tests
 > and documentation were written by Claude Opus in Claude Code, directed and
@@ -51,10 +52,13 @@ rain and thunder are synthesized while the game starts.
     cumulus fade out by some 45 km, above a hazy strip of clear sky along the
     horizon, in which a low sun sets.
 
-  They drift and slowly change shape. Shadows dim when a cloud crosses the
-  sun. Under thick cover a lumpy stratus deck closes the gaps, and light
-  diffused through it makes the underside of overcast and storm cloud uneven:
-  thin patches glow, thick ones go dark.
+  They drift with the wind and live: each cumulus forms out of clear air,
+  grows from its base up, boils at its top and goes wispy as it evaporates,
+  in its own time over a few minutes, its neighbours each in theirs
+  (`cloud_evolution` sets the pace). Shadows dim when a cloud crosses the
+  sun. Under thick cover a lumpy stratus deck closes the gaps,
+  and light diffused through it makes the underside of overcast and storm
+  cloud uneven: thin patches glow, thick ones go dark.
 - **Cirrus:** a thin ice-cloud layer some 9 km up, streaked along the wind,
   the farthest layer, behind every lower cloud. It looks it: fine fibres;
   translucent ice that adds its light to the blue instead of hiding it;
@@ -69,6 +73,10 @@ rain and thunder are synthesized while the game starts.
   shadow side is grey and its base, under kilometres of cloud,
   dark. Seen out to 100 km on the horizon; a closed deck hides them. Each preset has a `towers` value: a few
   far off on a fair monsoon afternoon, a sky full of them in a thunderstorm.
+  Each tower lives its own life of 30 to 60 real minutes: it grows out of the
+  layer, stands mature under its anvil, then decays, its column evaporating
+  from the base up, so its rain stops, while the anvil spreads and fades;
+  then a new one grows near by.
   Above a `towers` of 0.5 they grow towards supercells, the biggest most:
   an updraft over 10 km wide, tops to 14 km, an anvil fanning out some 45 km
   downwind and overhanging upwind, and a broad, flat base reaching downwind
@@ -117,6 +125,15 @@ rain and thunder are synthesized while the game starts.
 - **Dust:** drifting haze and fast grit in the wind, inside a wall of fog. In
   a storm the wall rolls in billows that ride the wind, lit on their tops and
   dark below (in the volumetric fog: Forward+, MEDIUM and up).
+- **Fog that lives:** patches of thicker and thinner fog drift with the wind
+  and change shape as they go, flat wisps roll low down, and the fog
+  breathes, thickening and thinning slowly so that the sun's disk comes and
+  goes. Fog that burns off breaks up into patches, and mist in rain and snow
+  drifts the same way. The mean sight distance and colour stay those of the
+  even fog. The patches and wisps are drawn in the volumetric fog (Forward+,
+  MEDIUM and up); the breath shows everywhere. Skyforge does not know the
+  ground, so the wisps roll at the camera's own height and below, fading
+  out 4 m above it: they suit a camera near the ground.
 - **Lightning:** flashes inside the clouds and branching bolts to the ground.
   Each one lights the sky and the scene, and the thunder comes after the light
   at the speed of sound.
@@ -224,7 +241,18 @@ func _on_entered_building() -> void:
   - `storm_relief` (0 to 1): how rough the underside of rain and storm cloud
     is, lobes and rolls on its base lit from the sun's side (0 a smooth deck;
     overcast and snow decks stay smooth);
+  - `cloud_evolution` (0 to 2): how fast the clouds live. At 1 a cumulus
+    lives a few minutes and a storm tower 30 to 60, in real time, as the
+    clouds drift, also while the game's clock runs fast: only a `drive_time`
+    clock above `time_scale` 60 speeds both up, by `time_scale` / 60 (a game
+    with a fast clock of its own can set this higher from code). Cumulus
+    live from a few clouds to broken cloud; a nearly clear sky and a closed
+    deck only drift and slowly change shape. 0 freezes their shapes while
+    they drift on;
   - `aurora` (0 to 1): the aurora, for a polar map or a strange night;
+  - `fog_patches` (0 to 2): how strongly fog drifts in patches and wisps and
+    breathes, all in full at 1; above 1 only the patches grow stronger; 0 is
+    an even, still fog;
   - `dust_billows` (0 to 2): how strongly a dust storm rolls in shaded
     billows; 0 is an even wall of dust.
 
@@ -286,10 +314,16 @@ LOW to HIGH were measured with 0.2.0 and ULTRA with 0.3.0. The same shot
 varies by about 0.5 ms from one run to the next.
 
 What keeps it cheap:
+- a fog's patches and wisps share the dust storm's fog volume and the clouds'
+  noise: four texture reads a froxel, and two more up to 4 m above the
+  camera's height;
 - sunlight through the air is computed in closed form (the Chapman function),
   with no loop, in the sky and on the CPU alike;
 - the cloud march skips empty space, and past 20 to 30 km it drops the fine
   erosion noise and half the light samples;
+- the clouds' lives cost one small texture read a sample in the cloud layer
+  and none in the light samples: those close by take the life of the sample
+  they light, the others the mean life;
 - a ray that meets the layer far off, near the horizon, takes down to a
   quarter of the steps, and the cirrus is skipped where the clouds hide it;
 - the ambient cubemap uses 8 atmosphere samples, since it is blurred anyway,

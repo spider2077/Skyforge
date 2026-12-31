@@ -1,7 +1,8 @@
 class_name SkyforgePrecipitation
 extends Node3D
-## Rain, snow and hail around the camera, and the splashes of the rain. The
-## drops and flakes are drawn by small shaders, with no textures. A height map
+## Rain, snow and hail around the camera, the splashes of the rain and the
+## hops of the hail. The drops and flakes are drawn by small shaders, with no
+## textures. A height map
 ## of the scene above the camera (GPUParticlesCollisionHeightField3D) stops them
 ## at roofs, awnings and trees, so it stays dry under cover.
 
@@ -38,6 +39,8 @@ uniform float streak_light = 1.5;
 // several times larger than life so that far ones show; near the eye a real
 // one is small, and one drawn that large would be a soft blob.
 uniform float near_size = 6.0;
+// How far a flake flutters round its path: 1 for snow, 0 for a hailstone.
+uniform float flutter = 1.0;
 varying float stretch;
 varying float strength;
 varying float crisp;
@@ -47,7 +50,7 @@ void vertex() {
 	float seed = fract(float(INSTANCE_ID) * 0.6180339);
 	vec3 rate = vec3(0.9 + seed * 0.8, 1.3 + seed, 0.7 + seed * 0.9);
 	vec3 phase = TIME * rate + seed * vec3(40.0, 11.0, 23.0);
-	vec3 swing = vec3(0.16, 0.05, 0.16);
+	vec3 swing = vec3(0.16, 0.05, 0.16) * flutter;
 	vec3 at = MODEL_MATRIX[3].xyz + vec3(sin(phase.x), sin(phase.y), cos(phase.z)) * swing;
 	// Its velocity: along its flight (the particle's y axis is turned to it),
 	// plus the flutter's.
@@ -131,6 +134,8 @@ var rain: GPUParticles3D
 var snow: GPUParticles3D
 var hail: GPUParticles3D
 var splash: GPUParticles3D
+## Hailstones hopping where they hit the ground (null on the lowest quality).
+var bounce: GPUParticles3D
 var cover: GPUParticlesCollisionHeightField3D
 var _materials: Array[ShaderMaterial] = []
 
@@ -145,6 +150,10 @@ func _ready() -> void:
 		rain.sub_emitter = rain.get_path_to(splash)
 		(rain.process_material as ParticleProcessMaterial).sub_emitter_mode = ParticleProcessMaterial.SUB_EMITTER_AT_COLLISION
 		(rain.process_material as ParticleProcessMaterial).sub_emitter_amount_at_collision = 1
+		bounce = _make_bounce(int(1200 * scale))
+		hail.sub_emitter = hail.get_path_to(bounce)
+		(hail.process_material as ParticleProcessMaterial).sub_emitter_mode = ParticleProcessMaterial.SUB_EMITTER_AT_COLLISION
+		(hail.process_material as ParticleProcessMaterial).sub_emitter_amount_at_collision = 1
 	cover = GPUParticlesCollisionHeightField3D.new()
 	cover.name = "Cover"
 	cover.size = Vector3(AREA.x + 8.0, 60.0, AREA.z + 8.0)
@@ -278,10 +287,10 @@ func _make_hail(amount: int) -> GPUParticles3D:
 	var mesh := QuadMesh.new()
 	mesh.size = Vector2(0.03, 0.3)
 	mesh.material = _material(RAIN_SHADER, Color(0.95, 0.96, 1.0, 0.9))
+	# A stone that hits the ground is taken out there, like a raindrop, and a
+	# hop (_make_bounce()) takes its place. The falling stones fly with no
+	# gravity, at a steady speed: bounced, they flew back up for good.
 	var process := _process_material(3.0)
-	process.collision_mode = ParticleProcessMaterial.COLLISION_RIGID
-	process.collision_bounce = 0.35
-	process.collision_friction = 0.4
 	process.scale_min = 0.6
 	process.scale_max = 1.6
 	var particles := _particles("Hail", amount, 1.6, mesh, process)
@@ -314,6 +323,45 @@ func _make_splash(amount: int) -> GPUParticles3D:
 	fade_texture.gradient = fade
 	process.color_ramp = fade_texture
 	var particles := _particles("Splash", amount, 0.18, mesh, process)
+	particles.preprocess = 0.0
+	particles.emitting = false
+	particles.amount_ratio = 1.0
+	return particles
+
+
+## The hops of hailstones that hit the ground: small round stones thrown up at
+## 1 to 3 m/s, a hand's width or two, that fall back under gravity, hop once
+## more, lower, and are gone within 0.8 s.
+func _make_bounce(amount: int) -> GPUParticles3D:
+	var mesh := QuadMesh.new()
+	mesh.size = Vector2(0.03, 0.03)
+	var material := _material(FLAKE_SHADER, Color(0.95, 0.96, 1.0, 0.9))
+	# Round: no flutter, too slow for the shutter to smear, and life-size
+	# near the eye.
+	material.set_shader_parameter(&"flutter", 0.0)
+	material.set_shader_parameter(&"speed", 0.0)
+	material.set_shader_parameter(&"near_size", 0.5)
+	mesh.material = material
+	var process := ParticleProcessMaterial.new()
+	process.direction = Vector3.UP
+	process.spread = 35.0
+	process.initial_velocity_min = 1.0
+	process.initial_velocity_max = 3.0
+	process.gravity = Vector3(0, -9.8, 0)
+	process.collision_mode = ParticleProcessMaterial.COLLISION_RIGID
+	process.collision_bounce = 0.3
+	process.collision_friction = 0.6
+	process.collision_use_scale = true
+	process.scale_min = 0.6
+	process.scale_max = 1.3
+	var fade := Gradient.new()
+	fade.set_color(0, Color(1, 1, 1, 1))
+	fade.set_color(1, Color(1, 1, 1, 0))
+	fade.add_point(0.75, Color(1, 1, 1, 1))
+	var fade_texture := GradientTexture1D.new()
+	fade_texture.gradient = fade
+	process.color_ramp = fade_texture
+	var particles := _particles("HailBounce", amount, 0.8, mesh, process)
 	particles.preprocess = 0.0
 	particles.emitting = false
 	particles.amount_ratio = 1.0

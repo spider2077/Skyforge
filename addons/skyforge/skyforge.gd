@@ -39,6 +39,51 @@ const _Lightning := preload("res://addons/skyforge/render/lightning.gd")
 const _Audio := preload("res://addons/skyforge/audio/weather_audio.gd")
 const SKY_SHADER := preload("res://addons/skyforge/render/sky.gdshader")
 const DUST_FOG_SHADER := preload("res://addons/skyforge/render/dust_fog.gdshader")
+## A fog's patches and wisps (render/dust_fog.gdshader). Each is the
+## difference of two reads of the cloud noise; these are their sizes, one
+## repeat of the noise, in metres. The second read of each is 1.37 times the
+## first across and as tall, and neither drifts up or down, so on every level
+## the two read the same slice of the noise: the fog there is as often
+## thicker than its mean as thinner, and the mean stays put. The wisps are
+## low and flat.
+const _FOG_PATCH_SIZE := Vector3(96.0, 36.0, 96.0)
+const _FOG_PATCH_SIZE_B := Vector3(131.5, 36.0, 131.5)
+const _FOG_WISP_SIZE := Vector3(44.0, 6.0, 44.0)
+const _FOG_WISP_SIZE_B := Vector3(60.3, 6.0, 60.3)
+## How fast a fog's patches ride the wind near the ground, metres a second:
+## this much in still air, plus this much per unit of wind strength. Fog
+## comes in light air, about 1 m/s.
+const _FOG_DRIFT_STILL := 0.6
+const _FOG_DRIFT_WIND := 12.0
+## How fast the second read of the patches slides across the wind, metres a
+## second, so they change shape as they drift instead of sliding by as one
+## block.
+const _FOG_CHURN := 0.5
+## The wisps ride the wind this many times as fast as the patches, and their
+## second read slides the other way across it, this fast.
+const _FOG_WISP_SPEED := 1.3
+const _FOG_WISP_CHURN := 0.7
+## As a fog breathes it thickens and thins as a whole by up to this share of
+## its density, and its veil over the sky by up to this much: the sun's disk,
+## 7% through on average, shows from 2% to 12%.
+const _FOG_BREATH := 0.15
+const _FOG_VEIL_BREATH := 0.05
+## The breath's four slow waves: their shares, their periods in seconds (out
+## of step with each other, so it never repeats) and their phases.
+const _FOG_BREATH_SHARES := Vector4(0.4, 0.3, 0.2, 0.1)
+const _FOG_BREATH_PERIODS := Vector4(89.7, 47.3, 26.9, 15.1)
+const _FOG_BREATH_PHASES := Vector4(0.0, 2.1, 4.4, 3.9)
+## The dust drift is kept within this many billow sizes (the dust fog's
+## billow_size, 14 m unless its material sets another): a whole number of
+## repeats of both of the billows' reads at any size (25 of the big lumps'
+## read, which repeats every 6 sizes, and 81 of the small ones', every 2.5
+## sizes, riding the wind 1.35 times as fast), so the wrap does not show and
+## the drift keeps its precision however long the game runs.
+const _DUST_DRIFT_BILLOWS := 150.0
+## The dust fog shader's own billow_size, metres, which the wrap follows while
+## the material sets none (keep in step with render/dust_fog.gdshader; the
+## tests check it).
+const _BILLOW_SIZE := 14.0
 
 const GLOBAL_WIND := &"skyforge_wind"
 const GLOBAL_WETNESS := &"skyforge_wetness"
@@ -51,6 +96,56 @@ const NIGHT_GLOW := Vector3(0.005, 0.0055, 0.0068)
 ## so do the zenith and horizon radiance here. The moon light on the land is a
 ## deeper blue, picked by eye.
 const MOON_TINT := Vector3(0.92, 1.0, 1.22)
+## The cloud layer as the sky shader draws it (cloud_bottom, cloud_top and
+## cloud_far there, and the 900 m its tops lean downwind), in metres: the
+## clouds' shadows on the land are looked up in it.
+const _CLOUD_BOTTOM := 1500.0
+const _CLOUD_TOP := 4500.0
+const _CLOUD_MID := (_CLOUD_BOTTOM + _CLOUD_TOP) * 0.5
+const _CLOUD_FAR := 45000.0
+const _CLOUD_LEAN := 900.0
+## The clouds' lives (the sky shader's cloud_life). Times are seconds of
+## evolution: real seconds times cloud_evolution, and times time_scale / 60
+## while a drive_time clock runs above time_scale 60 (speed in _process()).
+## One loop of the life noise; a place's life changes over some 400 s of it,
+## so a cumulus lives a few minutes.
+const _LIFE_PERIOD := 5400.0
+## How strongly the life moves the cloud shape, at its strongest (fair to
+## broken cumulus; it fades out towards clear sky and a closed deck).
+const _LIFE_SHARE := 0.7
+## Extra lift of the shape with the life on, times the share squared: 0 keeps
+## the sky's look from the ground; some 0.02 keeps the cover seen from above,
+## and the clouds' shadows, as the lives make the clouds a little taller.
+const _LIFE_LIFT := 0.0
+## How far the tops lag the base, in loops a layer height (0.008: 43 s).
+const _LIFE_LAG := 0.008
+## How much wispier a dying cloud's erosion gets for each unit of life down.
+const _LIFE_WISPS := 0.3
+## The life texture's texels a side, its scale in periods a metre and the cap
+## on the life (keep in step with the shader's LIFE_SCALE and LIFE_MOST).
+const _LIFE_SIZE := 64
+const _LIFE_SCALE := 0.00012
+const _LIFE_MOST := 2.0
+## How far the life at the sun's cloud moves the sun's blocking (a fit to the
+## sky's clouds; see _sun_through_clouds()).
+const _LIFE_SUN := 0.1
+## The cloud shape noise's mean and spread (the shader's cloud_shape .r):
+## FastNoiseLite's Perlin FBM as _set_noise_textures() makes it, stretched to
+## its own lowest and highest values: measured in Godot 4.8 at every quality,
+## a mean of 0.525 to 0.527 and a spread of 0.142 to 0.143. The blend keeps
+## the shape's mean, and with it the cover, only with this right; the spread
+## matters far less.
+const _SHAPE_MEAN := 0.526
+const _SHAPE_SPREAD := 0.143
+## How fast the cloud noise rises through the clouds, metres a second, and
+## where its offset wraps: a whole number of periods of every noise that
+## reads it (see cloud_offset in the shader).
+const _CLOUD_RISE := 1.5
+const _CLOUD_WRAP := 100000.0
+## A storm tower's life at pace 1, seconds, and the tower clock's wrap in
+## those lives (the shader's TOWER_LOOP, a multiple of 4).
+const _TOWER_LIFE := 2700.0
+const _TOWER_LOOP := 16.0
 
 @export_group("Time")
 ## Game hours since midnight of day 0 (36.5 is 12:30 on day 1).
@@ -92,13 +187,33 @@ const MOON_TINT := Vector3(0.92, 1.0, 1.22)
 			_set_noise_textures()
 			_set_quality()
 ## Brightness of the daylight sky (sun illuminance in the sky model).
-@export var sun_illuminance := 30.0
+@export var sun_illuminance := 30.0:
+	set(value):
+		# Only a real change runs the sky model again: a script or an animation
+		# track that writes the same value every frame would otherwise run it
+		# every frame.
+		if value != sun_illuminance:
+			sun_illuminance = value
+			_reset_sky_model()
 ## Height of the ground above sea level, metres: thinner air higher up.
-@export var altitude := 800.0
+@export var altitude := 800.0:
+	set(value):
+		if value != altitude:
+			altitude = value
+			_reset_sky_model()
 ## Haze in clear air (Mie): 1 a clean sky, a desert 2 or more.
-@export var base_haze := 1.0
+@export var base_haze := 1.0:
+	set(value):
+		if value != base_haze:
+			base_haze = value
+			_reset_sky_model()
 ## Energy of the sun high in a clear sky, and of a full moon.
-@export var sun_energy := 2.4
+@export var sun_energy := 2.4:
+	set(value):
+		if value != sun_energy:
+			sun_energy = value
+			# The exposure's clear-noon reference is worked out from it.
+			_noon_light = -1.0
 @export var moon_energy := 0.24
 ## Exposure in full day, at twilight and in deep night. At twilight (the blue
 ## hour) the sky still glows while the land goes dark, and a camera or an eye
@@ -118,7 +233,14 @@ const MOON_TINT := Vector3(0.92, 1.0, 1.22)
 ## Moonlight in the sky and on the clouds as a share of the sun's, for a full
 ## moon. Far above the real 1/400000, as night photographs and films show it:
 ## a blue night sky, silver cloud edges.
-@export var moon_brightness := 0.05
+@export var moon_brightness := 0.05:
+	set(value):
+		# As for sun_illuminance: only a real change.
+		if value != moon_brightness:
+			moon_brightness = value
+			# The cached sky's moonlit zenith, horizon and fog follow on the
+			# next apply(), even with the clock held.
+			_sky_key = Vector4.INF
 ## By moonlight, the light diffused through broken cloud. The default 0.2
 ## gives moonlit cumulus as night photographs show it, slate blue-grey bodies,
 ## brighter towards the moon, with bright rims; 0 leaves the bodies dark
@@ -134,6 +256,16 @@ const MOON_TINT := Vector3(0.92, 1.0, 1.22)
 ## (artistic in strength). 0 gives a smooth deck; overcast and snow decks
 ## stay smooth whatever it is.
 @export_range(0.0, 1.0) var storm_relief := 1.0
+## How fast the clouds live, 0 to 2: cumulus form, grow, boil and evaporate,
+## each in its own time over a few minutes, and storm towers go through their
+## lives (young, mature under an anvil, decaying) in 30 to 60 minutes. 1 is
+## real time, as the clouds drift, also while the game's clock runs fast:
+## only a drive_time clock above time_scale 60 speeds both up, by
+## time_scale / 60 (a game with a fast clock of its own can set this higher
+## from code). Cumulus live from a few clouds to broken cloud; a nearly clear
+## sky and a closed deck only drift and slowly change shape. 0 freezes their
+## shapes (they still drift with the wind).
+@export_range(0.0, 2.0) var cloud_evolution := 1.0
 ## Aurora, 0 to 1: green curtains with red tops that fold and drift across the
 ## dark sky, and tint the land. A sky event for the game to turn on.
 @export_range(0.0, 1.0) var aurora := 0.0
@@ -143,6 +275,18 @@ const MOON_TINT := Vector3(0.92, 1.0, 1.22)
 ## below and inside; 0 is an even wall of dust. They are drawn in the
 ## volumetric fog: Forward+, MEDIUM quality and up.
 @export_range(0.0, 2.0) var dust_billows := 1.0
+## How strongly a fog moves: patches of thicker and thinner fog that drift
+## with the wind and change shape as they go, breaking up as the fog burns
+## off, flat wisps rolling low down (up to the camera's height, fading out
+## 4 m above it: Skyforge does not know the ground, so they suit a camera
+## near it), and a slow breath
+## that thickens and thins the whole fog and lets the sun's disk come and go.
+## The mean sight distance and colour stay those of the even fog; 0 is an
+## even, still fog, and above 1 only the patches grow stronger (the wisps and
+## the breath stay as at 1). Mist in rain and snow moves the same way. The
+## patches and wisps are drawn in the volumetric fog (Forward+, MEDIUM
+## quality and up), the breath everywhere.
+@export_range(0.0, 2.0) var fog_patches := 1.0
 ## Colour of the land: the ground below the horizon, and the light it throws up
 ## onto cloud bases. Desert brown by default; set green for grassland. Snow
 ## cover turns it white, which brightens a snowy sky as in life.
@@ -177,8 +321,9 @@ var environment: Environment
 var sky_material: ShaderMaterial
 var precipitation: _Precipitation
 var dust_particles: _Dust
-## The billows of a dust storm: a fog volume over the whole world, drawn in the
-## volumetric fog. Null where the renderer has no volumetric fog.
+## The billows of a dust storm and the patches and wisps of a fog: a fog
+## volume over the whole world, drawn in the volumetric fog. Null where the
+## renderer has no volumetric fog.
 var dust_fog: FogVolume
 var lightning: _Lightning
 var audio: _Audio
@@ -195,9 +340,42 @@ var _night := false
 var _night_known := false
 var _indoors := false
 var _cloud_offset := Vector3.ZERO
-## How far the wind has carried a dust storm's billows, metres.
+## The cloud noise's rise (cloud_offset.y), kept in a float of its own: the
+## offset's single precision would round off fast frames' small steps.
+var _cloud_rise := 0.0
+## The clouds' drift across the ground (cloud_offset.x and .z), metres, kept
+## in floats of their own for the same reason. It does not wrap: the storm
+## towers' cells never repeat.
+var _cloud_drift_x := 0.0
+var _cloud_drift_z := 0.0
+## The clouds' life clock, in loops of the life noise (0 to 1), and the storm
+## towers' clock, in tower lives (0 to _TOWER_LOOP). Both wrap.
+var _cloud_life := 0.0
+var _tower_clock := 0.0
+## The life texture, its texels (slice by slice, row by row) for the sun's
+## light, and their mean and one over their spread.
+var _life_texture: NoiseTexture3D
+var _life_data := PackedByteArray()
+var _life_mid := 0.5
+var _life_inv := 6.0
+## How far the wind has carried a dust storm's billows, metres, kept within
+## _DUST_DRIFT_BILLOWS billow sizes.
 var _dust_drift := Vector3.ZERO
+## How far the wind has carried each read of a fog's patches and wisps,
+## metres, each kept within its read's size (see _drift_fog()). The second
+## reads start half a size along, so the two differ from the start, also at
+## the world's origin.
+var _fog_patch_drift := Vector3.ZERO
+var _fog_patch_drift_b := _FOG_PATCH_SIZE_B * Vector3(0.5, 0.0, 0.5)
+var _fog_wisp_drift := Vector3.ZERO
+var _fog_wisp_drift_b := _FOG_WISP_SIZE_B * Vector3(0.5, 0.0, 0.5)
+## The clock of a fog's breath: seconds of real time, a little faster in a
+## wind.
+var _fog_time := 0.0
 var _wind_time := 0.0
+## The wind at the clouds' height: it veers with the hour as the wind on the
+## ground does, but has no gusts (see _update_wind()).
+var _wind_aloft := Vector3(1, 0, 0.3).normalized()
 var _gust_noise := FastNoiseLite.new()
 var _map_image: Image
 var _flash := 0.0
@@ -207,6 +385,9 @@ var _cut_frames := 0
 var _last_camera_position := Vector3.INF
 var _last_camera_forward := Vector3.ZERO
 var _flash_direction := Vector3(0, 0.5, -1)
+## How far the moon light is turned towards the last strike: the flash's share
+## of the light, let go of no faster than 3 a second (see _update_lights).
+var _flash_aim := 0.0
 var _built := false
 ## The sky model on the CPU (sun color, sky radiance); see SkyforgeAtmosphere.
 var atmosphere := _Atmosphere.new()
@@ -219,8 +400,20 @@ var sky_horizon := Vector3(0.3, 0.35, 0.4)
 ## degrees either side of the sun): the fog's own colour.
 var fog_horizon := Vector3(0.3, 0.35, 0.4)
 var _sky_key := Vector4(INF, INF, INF, INF)
+## Where the moon was and how bright when the sky model last ran; zero while
+## the moon lights no sky.
+var _moon_key := Vector4.ZERO
+## The sun's light through the air and the scene's light at a clear noon in the
+## location's own clear air (base_haze): the references the sun's energy and
+## the exposure scale from. 1.0 and -1.0 until worked out.
 var _noon_luminance := 1.0
 var _noon_light := -1.0
+## The cloud map's levels for its mean blocking (_mean_blocking()), the map
+## they were taken from, and the last mean and the cover it was for.
+var _map_levels := PackedFloat32Array()
+var _levels_image: Image
+var _mean_cover := -1.0
+var _mean_local := 0.0
 
 
 func _ready() -> void:
@@ -246,15 +439,31 @@ func _process(delta: float) -> void:
 		hours += delta * time_scale / 3600.0
 	_update_wind(delta)
 	var speed := maxf(1.0, time_scale / 60.0 if drive_time else 1.0)
-	_cloud_offset += Vector3(wind_direction.x, 0.0, wind_direction.z) * (4.0 + 22.0 * weather.state.wind) * delta * speed
-	# The clouds slowly change shape as they drift.
-	_cloud_offset.y += 1.5 * delta * speed
+	# The sky reads the cloud noise at p + cloud_offset, so a cloud whose noise
+	# lies at q is drawn at q - cloud_offset. The offset runs against the wind
+	# aloft, and the clouds, their shadows and the rain shafts under them
+	# drift with it, the way the rain, the dust and the plants go with the
+	# wind near the ground.
+	var carried := (4.0 + 22.0 * weather.state.wind) * delta * speed
+	_cloud_drift_x -= _wind_aloft.x * carried
+	_cloud_drift_z -= _wind_aloft.z * carried
+	# The clouds live as they drift: their noise rises through them, each
+	# place's life rises and falls, and the storm towers age. Each wraps.
+	var evolve := delta * speed * cloud_evolution
+	_cloud_rise = fposmod(_cloud_rise - _CLOUD_RISE * evolve, _CLOUD_WRAP)
+	_cloud_offset = Vector3(_cloud_drift_x, _cloud_rise, _cloud_drift_z)
+	_cloud_life = fposmod(_cloud_life + evolve / _LIFE_PERIOD, 1.0)
+	_tower_clock = fposmod(_tower_clock + evolve / _TOWER_LIFE, _TOWER_LOOP)
 	# A dust storm's billows ride the wind near the ground at the speed of its
 	# dust, in real time like the particles, and rise slowly as they roll.
 	_dust_drift += wind_direction * (2.0 + 12.0 * wind_strength) * delta
 	_dust_drift.y += 0.8 * delta
+	# A fog's patches and wisps ride the wind near the ground too, and every
+	# drift is kept within a repeat of its noise (_drift_fog()).
+	_drift_fog(delta)
 	apply()
 	_flash = move_toward(_flash, 0.0, delta * 6.0)
+	_flash_aim = move_toward(_flash_aim, 0.0, delta * 3.0)
 	_follow_camera()
 	_watch_for_cut()
 	_set_fog_history()
@@ -391,8 +600,8 @@ func _build() -> void:
 	sky.sky_material = sky_material
 	environment.sky = sky
 	environment.background_mode = Environment.BG_SKY
-	# The billows of a dust storm live in the volumetric fog, which only the
-	# Forward+ renderer draws.
+	# The billows of a dust storm and a fog's patches live in the volumetric
+	# fog, which only the Forward+ renderer draws.
 	if dust_fog == null and RenderingServer.get_current_rendering_method() == "forward_plus":
 		dust_fog = FogVolume.new()
 		dust_fog.name = "DustBillows"
@@ -403,6 +612,7 @@ func _build() -> void:
 		dust_fog.visible = false
 		add_child(dust_fog)
 	_set_noise_textures()
+	_set_life_texture()
 	if sun == null:
 		sun = _make_light("Sun", true)
 	if moon == null:
@@ -491,11 +701,54 @@ func _set_noise_textures() -> void:
 	sky_material.set_shader_parameter(&"cloud_detail", detail_texture)
 	sky_material.set_shader_parameter(&"cloud_map", map_texture)
 	sky_material.set_shader_parameter(&"cirrus_map", map_texture)
-	# A dust storm's billows are drawn from the same noise as the clouds.
+	# A dust storm's billows and a fog's patches are drawn from the same noise
+	# as the clouds.
 	if dust_fog != null:
 		var billow_material := dust_fog.material as ShaderMaterial
 		billow_material.set_shader_parameter(&"billow_shape", shape_texture)
 		billow_material.set_shader_parameter(&"billow_detail", detail_texture)
+
+
+## The clouds' life noise (the sky shader's cloud_life): smooth simplex noise
+## in two octaves, some 4 waves across, seamless so it wraps. Its texels are
+## made here at once (some tens of milliseconds) and kept, so the sun's light
+## can read them too (_life_at()), with their mean and spread. The sky gets a
+## NoiseTexture3D of the same noise, which makes the same texels again at the
+## end of this frame, before it is drawn (a new NoiseTexture3D makes its first
+## texture on the main thread), so the start costs twice that: a scene that
+## holds the sky (a WorldEnvironment of the game's own) then saves only its
+## settings, where an ImageTexture3D would save all 64 slices.
+func _set_life_texture() -> void:
+	var noise := FastNoiseLite.new()
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
+	noise.fractal_octaves = 2
+	noise.frequency = 4.0 / _LIFE_SIZE
+	noise.seed = 53
+	var slices := noise.get_seamless_image_3d(_LIFE_SIZE, _LIFE_SIZE, _LIFE_SIZE, false, 0.1, true)
+	_life_texture = NoiseTexture3D.new()
+	_life_texture.width = _LIFE_SIZE
+	_life_texture.height = _LIFE_SIZE
+	_life_texture.depth = _LIFE_SIZE
+	_life_texture.seamless = true
+	_life_texture.invert = false
+	_life_texture.seamless_blend_skirt = 0.1
+	_life_texture.normalize = true
+	_life_texture.noise = noise
+	_life_data = PackedByteArray()
+	for slice: Image in slices:
+		_life_data.append_array(slice.get_data())
+	var sum := 0.0
+	var squares := 0.0
+	var count := 0
+	for i in range(0, _life_data.size(), 17):
+		var v := _life_data[i] / 255.0
+		sum += v
+		squares += v * v
+		count += 1
+	_life_mid = sum / maxi(count, 1)
+	_life_inv = 1.0 / sqrt(maxf(squares / maxi(count, 1) - _life_mid * _life_mid, 1e-6))
+	sky_material.set_shader_parameter(&"cloud_life", _life_texture)
 
 
 func _set_quality() -> void:
@@ -513,17 +766,30 @@ func _set_quality() -> void:
 	sky_material.set_shader_parameter(&"crepuscular", quality >= Quality.MEDIUM)
 
 
-## Runs the CPU sky model when the sun or the haze has changed enough to show.
+## Runs the CPU sky model when the sun, the haze or the moon has changed enough
+## to show, or a setting it uses has changed (_reset_sky_model()).
 func _update_atmosphere(sun_dir: Vector3, moon_dir: Vector3, illumination: float, state: _Preset) -> void:
 	var mie := base_haze + state.haze * 2.0 + state.fog * 4.0 + state.dust * 3.0 + state.dust * state.dust * 7.0 + state.rain * 2.0
 	var key := Vector4(sun_dir.x, sun_dir.y, sun_dir.z, mie)
-	if key.distance_to(_sky_key) < 0.0015 and _noon_luminance != 1.0:
+	# The moon lights the sky only with the sun far down. Its own key catches
+	# what the sun's misses: a night skipped near a solstice moves the moon and
+	# its phase while the sun's place at that hour hardly changes. It is zero
+	# otherwise, so by day the moon's motion runs nothing, and coming into
+	# that range runs the model once.
+	var moon_lights := sun_dir.y < -0.15 and moon_dir.y > -0.1
+	var moon_key := Vector4(moon_dir.x, moon_dir.y, moon_dir.z, illumination * moon_brightness) if moon_lights else Vector4.ZERO
+	if key.distance_to(_sky_key) < 0.0015 and moon_key.distance_to(_moon_key) < 0.0015 and _noon_luminance != 1.0:
 		return
 	_sky_key = key
-	atmosphere.mie_scale = mie
+	_moon_key = moon_key
 	atmosphere.altitude = altitude
 	if _noon_luminance == 1.0:
+		# A clear noon in the location's own clear air, as _noon_scene_light()
+		# takes it, whatever the weather now: a game that starts in a dust
+		# storm would otherwise get a sun too bright on every clear day.
+		atmosphere.mie_scale = base_haze
 		_noon_luminance = maxf(_luminance(atmosphere.sun_transmittance(Vector3.UP)), 0.01)
+	atmosphere.mie_scale = mie
 	sun_transmittance = atmosphere.sun_transmittance(sun_dir)
 	# The night glow and the residual twilight, as the shader adds them.
 	var t := smoothstep(-0.31, -0.05, sun_dir.y)
@@ -536,8 +802,11 @@ func _update_atmosphere(sun_dir: Vector3, moon_dir: Vector3, illumination: float
 	# samples miss the glow, which reaches the fog through the aerial
 	# perspective and the sun scatter.
 	fog_horizon = _fog_ring(sun_dir, sun_illuminance) + NIGHT_GLOW * 2.0 + twilight_glow * 0.75
-	if sun_dir.y < -0.15 and moon_dir.y > -0.1:
-		var moon_e := sun_illuminance * moon_brightness * illumination * smoothstep(-0.15, -0.3, sun_dir.y)
+	if moon_lights:
+		# Faded out as the moon goes down, before the gate, as the shader's
+		# clear_sky() fades it.
+		var moon_e := sun_illuminance * moon_brightness * illumination * smoothstep(-0.15, -0.3, sun_dir.y) \
+				* smoothstep(-0.1, -0.06, moon_dir.y)
 		# Tinted with the moonlight's blue, as the shader draws the moonlit sky.
 		sky_zenith += atmosphere.radiance(Vector3.UP, moon_dir, moon_e) * MOON_TINT
 		sky_horizon += atmosphere.horizon_radiance(moon_dir, moon_e) * MOON_TINT
@@ -566,6 +835,16 @@ func _noon_scene_light() -> float:
 	return _noon_light
 
 
+## A setting the sky model and the clear noon references use has changed
+## (sun_illuminance, altitude, base_haze): both run again on the next apply(),
+## also with the clock held. Setters call it, also while the scene loads, so it
+## touches nothing but these values.
+func _reset_sky_model() -> void:
+	_sky_key = Vector4.INF
+	_noon_luminance = 1.0
+	_noon_light = -1.0
+
+
 static func _luminance(v: Vector3) -> float:
 	return v.x * 0.2126 + v.y * 0.7152 + v.z * 0.0722
 
@@ -577,8 +856,13 @@ func _update_wind(delta: float) -> void:
 	var n2 := _gust_noise.get_noise_1d(_wind_time * 37.0 + 100.0) * 0.5 + 0.5
 	gust = clampf(pow(n, 1.6) * 1.4 + n2 * 0.25 - 0.2, 0.0, 1.0) * state.gustiness
 	wind_strength = clampf(state.wind * (0.75 + 0.5 * gust), 0.0, 1.0)
-	var turn := 0.25 * sin(hours * 0.7) + 0.12 * (_gust_noise.get_noise_1d(_wind_time * 2.0 + 50.0))
+	var veer := 0.25 * sin(hours * 0.7)
+	var turn := veer + 0.12 * (_gust_noise.get_noise_1d(_wind_time * 2.0 + 50.0))
 	wind_direction = Vector3(1, 0, 0.3).normalized().rotated(Vector3.UP, turn)
+	# The gusts swing only the wind near the ground. The clouds lean, and the
+	# storm towers' anvils reach, along the wind aloft: turned with the gusts,
+	# a 20 km anvil swung back and forth at up to 2 km a second.
+	_wind_aloft = Vector3(1, 0, 0.3).normalized().rotated(Vector3.UP, veer)
 
 
 ## How stormy the cloud deck is, 0 to 1: a deep, dark cloud. Snow falls from
@@ -596,20 +880,150 @@ func _sun_through_clouds(sun_dir: Vector3, state: _Preset) -> float:
 	# diffuse light, and no sharp shadows.
 	var thick := smoothstep(0.55, 1.0, cover) * smoothstep(0.2, 0.7, state.cloud_density)
 	var local := 0.0
-	if _map_image != null and sun_dir.y > 0.02:
+	if _map_image != null:
 		var origin := _camera_position()
-		var mid := 3000.0
-		var p := origin + sun_dir * (mid / sun_dir.y) + _cloud_offset
-		# The same lookup as the sky shader's cloud_density_at(), so the light
-		# dims under the clouds the sky draws.
-		var uv := Vector2(p.x, p.z) * 0.00003
-		var size := _map_image.get_size()
-		var px := Vector2i(posmod(int(uv.x * size.x), size.x), posmod(int(uv.y * size.y), size.y))
-		var map := _map_image.get_pixelv(px).r
-		var local_cover := clampf(cover * 1.25 * (0.7 + map * 1.1), 0.0, 1.0)
-		local = smoothstep(0.3, 0.7, local_cover)
+		# The sky draws the layer only so far (layer_reach() in the shader):
+		# fair-weather cumulus end some 45 km out, so a low sun sets in the clear
+		# band between them and the horizon; broken cloud runs on to its
+		# horizon. Where the ray to the sun enters the layer beyond that, no
+		# cloud hides the sun.
+		var reach := _layer_reach(origin.y, cover)
+		var drawn := 1.0 - smoothstep(reach * 0.7, reach, _climb_distance(_CLOUD_BOTTOM - origin.y, sun_dir.y))
+		# From the cloud base or a little above it, the ray to a sun just below
+		# the horizon drops out through the base and comes back into the layer
+		# as far off as from below, and the sky's march (clouds_before_sun())
+		# finds the near part only where its first sample, reach / 48 out,
+		# still lies in it. Counted as cloud all the way, the sun would hide
+		# here while the sky shows it, and its light would step as the eye
+		# rises past the base.
+		var depth := origin.y - _CLOUD_BOTTOM
+		var dip := sun_dir.y * sun_dir.y - 2.0 * depth / _Atmosphere.PLANET_RADIUS
+		if depth >= 0.0 and sun_dir.y < 0.0 and dip > 0.0:
+			var leave := 2.0 * depth / (sqrt(dip) - sun_dir.y)
+			var back := _Atmosphere.PLANET_RADIUS * (sqrt(dip) - sun_dir.y)
+			drawn = maxf(smoothstep(0.0, reach / 24.0, leave), 1.0 - smoothstep(reach * 0.7, reach, back))
+		# Nor with the sun over 1.15 degrees down, where the sky stops looking
+		# for cloud before it (clouds_before_sun()). From below the layer, the
+		# ray to such a sun meets it out of reach anyway; from up in it, the
+		# night fog would darken. Faded in, so nothing steps.
+		drawn *= smoothstep(-0.02, -0.016, sun_dir.y)
+		if drawn > 0.0:
+			# Where the ray meets the middle of the layer over the curving earth,
+			# read as the sky shader's cloud_density_at() reads it there: drifted,
+			# and leant downwind, along the wind aloft, by half the lean. So the
+			# light dims under the clouds the sky draws.
+			var t := _climb_distance(_CLOUD_MID - origin.y, sun_dir.y)
+			var q := origin + sun_dir * t + _cloud_offset - _wind_aloft * (_CLOUD_LEAN * 0.5)
+			# The clouds' lives there move it too, as they move the clouds the
+			# sky draws, read at mid-layer.
+			var life := _LIFE_SUN * _LIFE_SHARE * _life_fade(cover) * _life_at(q, 0.5)
+			var here := _blocking(cover, _map_at(Vector2(q.x, q.z) * 0.00003), life)
+			# A low sun's ray meets the layer tens of kilometres off and runs on
+			# through it past many clouds, and that point races across the map
+			# as the sun moves. From 5.7 degrees down the map's mean blocking
+			# takes over, wholly by 1.15: it keeps the average, where fading the
+			# map out would brighten every low sun under broken cloud.
+			local = lerpf(_mean_blocking(cover), here, smoothstep(0.02, 0.1, sun_dir.y)) * drawn
 	var blocked := clampf(maxf(thick, local * (0.5 + 0.5 * state.cloud_density)), 0.0, 1.0)
 	return lerpf(1.0, lerpf(0.12, 0.0, smoothstep(0.9, 1.0, cover)), blocked)
+
+
+## How far a ray of elevation sine e goes before it has climbed rise metres
+## over the curving earth: the sky shader's climb_distance().
+static func _climb_distance(rise: float, e: float) -> float:
+	if rise <= 0.0:
+		return 0.0
+	return 2.0 * rise / (e + sqrt(e * e + 2.0 * rise / _Atmosphere.PLANET_RADIUS))
+
+
+## How far the sky marches the cloud layer at this cover: the sky shader's
+## layer_reach().
+static func _layer_reach(eye_y: float, cover: float) -> float:
+	var horizon := maxf(sqrt(2.0 * _Atmosphere.PLANET_RADIUS * maxf(_CLOUD_TOP - eye_y, 0.0)), _CLOUD_FAR)
+	return lerpf(_CLOUD_FAR, horizon, smoothstep(0.4, 0.6, cover))
+
+
+## How much the clouds hide the sun where the coverage map has this value, 0
+## to 1: their local cover as cloud_density_at() works it out, past half,
+## moved by life as the clouds' lives move their shapes.
+static func _blocking(cover: float, map: float, life := 0.0) -> float:
+	return smoothstep(0.3, 0.7, clampf(cover * 1.25 * (0.7 + map * 1.1) + life, 0.0, 1.0))
+
+
+## How strongly the clouds' lives change them at this cover, 0 to 1: fully
+## from fair to broken cumulus, fading out towards clear sky (a few clouds,
+## whose count it would change) and towards a closed deck.
+static func _life_fade(cover: float) -> float:
+	return smoothstep(0.06, 0.15, cover) * (1.0 - smoothstep(0.75, 0.95, cover))
+
+
+## The clouds' life at the drifted noise position q, at height fraction h, as
+## the sky shader's cloud_life_at() reads it: trilinear and wrapping. 0 when
+## the texels are not kept (the tests hold them out to see the rest alone).
+func _life_at(q: Vector3, h: float) -> float:
+	if _life_data.is_empty():
+		return 0.0
+	var time := _cloud_life - _LIFE_LAG * h
+	var u := (q.x * _LIFE_SCALE + time) * _LIFE_SIZE - 0.5
+	var v := (q.z * _LIFE_SCALE + time) * _LIFE_SIZE - 0.5
+	var w := (-(q.x + q.z) / 3.0 * _LIFE_SCALE + 3.0 * time) * _LIFE_SIZE - 0.5
+	var x0 := posmod(int(floorf(u)), _LIFE_SIZE)
+	var y0 := posmod(int(floorf(v)), _LIFE_SIZE)
+	var z0 := posmod(int(floorf(w)), _LIFE_SIZE)
+	var fx := u - floorf(u)
+	var fy := v - floorf(v)
+	var fz := w - floorf(w)
+	var value := 0.0
+	for corner in 8:
+		var x := (x0 + (corner & 1)) % _LIFE_SIZE
+		var y := (y0 + ((corner >> 1) & 1)) % _LIFE_SIZE
+		var z := (z0 + ((corner >> 2) & 1)) % _LIFE_SIZE
+		var wx := fx if (corner & 1) != 0 else 1.0 - fx
+		var wy := fy if (corner & 2) != 0 else 1.0 - fy
+		var wz := fz if (corner & 4) != 0 else 1.0 - fz
+		value += _life_data[(z * _LIFE_SIZE + y) * _LIFE_SIZE + x] * wx * wy * wz
+	return minf((value / 255.0 - _life_mid) * _life_inv, _LIFE_MOST)
+
+
+## The coverage map at a uv, filtered as the sky shader's texture() reads it:
+## bilinear and wrapping, so the light changes smoothly as the clouds drift.
+func _map_at(uv: Vector2) -> float:
+	var size := _map_image.get_size()
+	var x := uv.x * size.x - 0.5
+	var y := uv.y * size.y - 0.5
+	var x0 := posmod(int(floorf(x)), size.x)
+	var y0 := posmod(int(floorf(y)), size.y)
+	var x1 := (x0 + 1) % size.x
+	var y1 := (y0 + 1) % size.y
+	var fx := x - floorf(x)
+	var top := lerpf(_map_image.get_pixel(x0, y0).r, _map_image.get_pixel(x1, y0).r, fx)
+	var bottom := lerpf(_map_image.get_pixel(x0, y1).r, _map_image.get_pixel(x1, y1).r, fx)
+	return lerpf(top, bottom, y - floorf(y))
+
+
+## The mean of _blocking() over the whole coverage map at this cover. It is
+## taken from 32 levels of the map, each standing for a 32nd of it, worked out
+## once for each map.
+func _mean_blocking(cover: float) -> float:
+	if _levels_image != _map_image:
+		_levels_image = _map_image
+		_mean_cover = -1.0
+		var values := PackedFloat32Array()
+		var size := _map_image.get_size()
+		# Every fourth pixel each way is plenty for a smooth map.
+		for y in range(0, size.y, 4):
+			for x in range(0, size.x, 4):
+				values.append(_map_image.get_pixel(x, y).r)
+		values.sort()
+		_map_levels.resize(32)
+		for i in 32:
+			_map_levels[i] = values[int((i + 0.5) * values.size() / 32.0)]
+	if cover != _mean_cover:
+		_mean_cover = cover
+		_mean_local = 0.0
+		for level: float in _map_levels:
+			_mean_local += _blocking(cover, level) / 32.0
+	return _mean_local
 
 
 func _update_lights(sun_dir: Vector3, moon_dir: Vector3, elevation: float, moon_elevation: float,
@@ -651,14 +1065,27 @@ func _update_lights(sun_dir: Vector3, moon_dir: Vector3, elevation: float, moon_
 	# share of the energy.
 	var flash_light := _flash * 0.18
 	moon.light_energy += flash_light
+	var share := flash_light / maxf(moon.light_energy, 1e-4)
 	if flash_light > 0.0:
-		var share := flash_light / maxf(moon.light_energy, 1e-4)
 		moon.light_color = Color(0.62, 0.72, 1.0).srgb_to_linear().lerp(Color(0.75, 0.8, 1.0), share).linear_to_srgb()
-	moon.visible = moon.light_energy > 0.002
-	if _flash > 0.01:
-		_aim(moon, _flash_direction)
-	else:
-		_aim(moon, moon_dir)
+	# The light is switched on at 0.002, and comes in from nothing there, so
+	# it and its shadows don't pop in as the moon rises.
+	moon.light_energy *= smoothstep(0.002, 0.004, moon.light_energy)
+	moon.visible = moon.light_energy > 0.0
+	# Aimed by the same share: the flash lights the land from the strike's
+	# side as far as it outshines the moon, and the moon's shadows swing back
+	# as it fades. Aimed at the strike to its very end, they snapped back to
+	# the moon in one frame. Under a storm the moon is dim (some 0.03), so the
+	# share fell in the flash's last frame or two, and the shadows swung back
+	# 30 degrees and more at once. So the aim lets go of the strike by no
+	# more than 3 a second, and turns along a great circle at an even pace:
+	# a swing all the way back from the strike takes a third of a second or
+	# more, some 2 degrees a frame at 60 frames a second for each 40 degrees
+	# between the moon and the strike. After the flash, the moon light alone
+	# turns back.
+	_flash_aim = maxf(_flash_aim, share)
+	var towards := moon_dir.slerp(_flash_direction.normalized(), _flash_aim)
+	_aim(moon, towards if towards.length_squared() > 1e-6 else moon_dir)
 	sun.shadow_enabled = sun.visible
 	moon.shadow_enabled = moon.visible and not sun.visible
 
@@ -733,8 +1160,11 @@ func _update_environment(elevation: float, daylight: float, dusk: float, state: 
 	var clear_above := 1.0 - smoothstep(0.3, 0.8, state.cloud_coverage)
 	var burn := smoothstep(0.0, 12.0, elevation) * clear_above * fog_burn_off
 	var fog_left := lerpf(1.0, 0.15, burn)
+	# A fog breathes: it thickens and thins slowly as a whole about its own
+	# density, which stays its mean (_fog_breath()).
+	var breath := _fog_breath(_fog_time) * minf(fog_patches, 1.0)
 	# Dust thickens fast only towards a storm: a windy day is clear near by.
-	density += state.haze * 0.0006 + state.fog * fog_left * 0.032 + state.dust * state.dust * 0.028
+	density += state.haze * 0.0006 + state.fog * fog_left * 0.032 * (1.0 + _FOG_BREATH * breath) + state.dust * state.dust * 0.028
 	# Snow cuts the view far more than rain, and the more so the heavier:
 	# about 1.5 km in light snow, 500 m moderate, 150 m heavy.
 	density += state.rain * 0.0045 + state.snow * 0.002 + state.snow * state.snow * 0.016
@@ -804,7 +1234,8 @@ func _update_environment(elevation: float, daylight: float, dusk: float, state: 
 	# zenith and turn the blue grey, so only a real dust storm veils the sky.
 	var sky_dust := state.dust * state.dust * smoothstep(0.15, 0.45, state.dust)
 	var thick_sky := maxf(maxf(sky_dust, state.fog), maxf(state.rain * 0.25, state.snow * state.snow * state.snow))
-	env.fog_sky_affect = thick_sky * 0.93
+	# As a fog breathes, the sun's disk comes and goes through it.
+	env.fog_sky_affect = thick_sky * 0.93 + state.fog * fog_left * _FOG_VEIL_BREATH * breath
 	# Volumetric fog: the weather's thick air, and on HIGH and ULTRA a thin haze
 	# all day, so the sun throws shafts past buildings and through dust.
 	var shafts := quality >= Quality.HIGH
@@ -827,8 +1258,11 @@ func _update_environment(elevation: float, daylight: float, dusk: float, state: 
 		# Burning off thins the fog near by as much as far off.
 		var dense_air := maxf(maxf(state.dust * state.dust, state.fog * fog_left), maxf(state.rain * 0.6, state.snow))
 		# In a dust storm the dust's share of this fog moves into the billows,
-		# which lump it and shade it; the mean density stays the same.
-		var billows := _update_billows(0.014 * state.dust * state.dust, state.dust, albedo)
+		# which lump it and shade it, and a fog's own share, as much as the
+		# dust leaves, into its patches and wisps; the mean density stays the
+		# same. As a fog burns off, what is left breaks into stronger patches.
+		var fog_share := 0.014 * clampf(dense_air - state.dust * state.dust, 0.0, state.fog * fog_left)
+		var billows := _update_billows(0.014 * state.dust * state.dust, state.dust, fog_share, minf(fog_patches * (1.0 + burn), 2.0), albedo)
 		env.volumetric_fog_density = maxf(0.014 * dense_air + thin - billows, 0.0)
 		env.volumetric_fog_albedo = albedo
 		# Fog droplets throw sunlight forward: where the sun shines into fog,
@@ -857,13 +1291,17 @@ func _update_environment(elevation: float, daylight: float, dusk: float, state: 
 ## the side of the sun, dark below and inside (render/dust_fog.gdshader). Its
 ## mean density and colour are the fog's own, so the sight distance, the mean
 ## light, and the match of far hills to the sky behind them all stay the same.
+## A fog's patches and wisps take the fog's share the same way, in the same
+## volume, lumped and shaded by fog_contrast.
 ## Returns the density taken from the environment's volumetric fog.
-func _update_billows(dust_density: float, dust: float, albedo: Color) -> float:
+func _update_billows(dust_density: float, dust: float, fog_density: float, fog_contrast: float, albedo: Color) -> float:
 	if dust_fog == null:
 		return 0.0
 	# A dusty wind stays an even haze; the billows grow in as a storm takes hold.
 	var moved := dust_density * smoothstep(0.3, 0.8, dust) if dust_billows > 0.0 else 0.0
-	dust_fog.visible = moved > 0.0001
+	# A fog's patches take all of its share; at fog_patches 0 it stays even.
+	var fog_moved := fog_density if fog_patches > 0.0 else 0.0
+	dust_fog.visible = moved + fog_moved > 0.0001
 	if not dust_fog.visible:
 		return 0.0
 	var m := dust_fog.material as ShaderMaterial
@@ -872,12 +1310,58 @@ func _update_billows(dust_density: float, dust: float, albedo: Color) -> float:
 	m.set_shader_parameter(&"contrast", dust_billows)
 	m.set_shader_parameter(&"drift", _dust_drift)
 	m.set_shader_parameter(&"eye_height", _camera_position().y)
+	m.set_shader_parameter(&"fog_density", fog_moved)
+	m.set_shader_parameter(&"fog_contrast", fog_contrast)
+	m.set_shader_parameter(&"fog_patch_drift", _fog_patch_drift)
+	m.set_shader_parameter(&"fog_patch_drift_b", _fog_patch_drift_b)
+	m.set_shader_parameter(&"fog_wisp_drift", _fog_wisp_drift)
+	m.set_shader_parameter(&"fog_wisp_drift_b", _fog_wisp_drift_b)
+	m.set_shader_parameter(&"fog_patch_size", _FOG_PATCH_SIZE)
+	m.set_shader_parameter(&"fog_patch_size_b", _FOG_PATCH_SIZE_B)
+	m.set_shader_parameter(&"fog_wisp_size", _FOG_WISP_SIZE)
+	m.set_shader_parameter(&"fog_wisp_size_b", _FOG_WISP_SIZE_B)
 	# The light comes down through the dust from the bright sky above, and from
 	# the sun's side while the sun is up: the tops and the sunward faces are lit.
 	var to_sun := sun_direction()
 	var light := Vector3(to_sun.x, 0.0, to_sun.z) * smoothstep(-0.05, 0.15, to_sun.y) + Vector3(0.0, 1.2 + maxf(to_sun.y, 0.0), 0.0)
 	m.set_shader_parameter(&"light_direction", light.normalized())
-	return moved
+	return moved + fog_moved
+
+
+## Carries a fog's patches and wisps with the wind near the ground, in real
+## time like the dust, and runs the clock of its breath. Each drift is kept
+## within its read's size: the noise repeats there, so the wrap does not show,
+## and the numbers stay small however long the game runs. The dust drift is
+## kept within _DUST_DRIFT_BILLOWS billow sizes for the same reason.
+func _drift_fog(delta: float) -> void:
+	var along := wind_direction * (_FOG_DRIFT_STILL + _FOG_DRIFT_WIND * wind_strength)
+	var across := Vector3(-wind_direction.z, 0.0, wind_direction.x)
+	_fog_patch_drift = (_fog_patch_drift + along * delta).posmodv(_FOG_PATCH_SIZE)
+	_fog_patch_drift_b = (_fog_patch_drift_b + (along + across * _FOG_CHURN) * delta).posmodv(_FOG_PATCH_SIZE_B)
+	_fog_wisp_drift = (_fog_wisp_drift + along * _FOG_WISP_SPEED * delta).posmodv(_FOG_WISP_SIZE)
+	_fog_wisp_drift_b = (_fog_wisp_drift_b + (along * _FOG_WISP_SPEED - across * _FOG_WISP_CHURN) * delta).posmodv(_FOG_WISP_SIZE_B)
+	_fog_time += delta * (1.0 + wind_strength)
+	_dust_drift = _dust_drift.posmod(_DUST_DRIFT_BILLOWS * _billow_size())
+
+
+## The size of the dust fog's billows, metres, as it draws them: the shader's
+## own (_BILLOW_SIZE) unless its material sets another.
+func _billow_size() -> float:
+	if dust_fog != null and dust_fog.material is ShaderMaterial:
+		var given: Variant = (dust_fog.material as ShaderMaterial).get_shader_parameter(&"billow_size")
+		if (given is float or given is int) and float(given) > 0.0:
+			return float(given)
+	return _BILLOW_SIZE
+
+
+## A fog's breath at a time on its clock, -1 to 1: four slow waves out of
+## step, so it never repeats, with a mean of 0, so the fog's mean density
+## stays its own.
+static func _fog_breath(time: float) -> float:
+	var breath := 0.0
+	for i in 4:
+		breath += _FOG_BREATH_SHARES[i] * sin(TAU * time / _FOG_BREATH_PERIODS[i] + _FOG_BREATH_PHASES[i])
+	return breath
 
 
 func _update_sky(sun_dir: Vector3, moon_dir: Vector3, illumination: float, elevation: float, state: _Preset) -> void:
@@ -898,11 +1382,22 @@ func _update_sky(sun_dir: Vector3, moon_dir: Vector3, illumination: float, eleva
 	m.set_shader_parameter(&"milky_way_brightness", milky_way_brightness)
 	m.set_shader_parameter(&"moon_cloud_glow", moon_cloud_glow)
 	m.set_shader_parameter(&"altitude", altitude)
-	m.set_shader_parameter(&"wind_direction", Vector2(wind_direction.x, wind_direction.z))
+	# The clouds lean, and the storm towers' anvils reach, along the wind
+	# aloft, with no gusts (see _update_wind()).
+	m.set_shader_parameter(&"wind_direction", Vector2(_wind_aloft.x, _wind_aloft.z))
 	m.set_shader_parameter(&"cloud_coverage", state.cloud_coverage)
 	m.set_shader_parameter(&"cloud_density", state.cloud_density)
 	m.set_shader_parameter(&"cloud_puff", state.cloud_puff)
 	m.set_shader_parameter(&"cloud_offset", _cloud_offset)
+	# The clouds' lives: how much they move the shape, faded out towards clear
+	# sky and a closed deck, blended so the shape keeps its mean and spread.
+	var fade := _life_fade(state.cloud_coverage)
+	var share := _LIFE_SHARE * fade
+	var keep := 1.0 / sqrt(1.0 + share * share)
+	m.set_shader_parameter(&"cloud_life_time", Vector4(_cloud_life, _life_mid, _life_inv, _LIFE_LAG))
+	m.set_shader_parameter(&"cloud_life_mix", Vector4(share * _SHAPE_SPREAD, keep,
+			_SHAPE_MEAN * (1.0 - keep) + _LIFE_LIFT * share * share, _LIFE_WISPS * fade))
+	m.set_shader_parameter(&"tower_clock", _tower_clock)
 	m.set_shader_parameter(&"dust", state.dust)
 	m.set_shader_parameter(&"dust_color", dust_color)
 	m.set_shader_parameter(&"haze", maxf(state.haze, state.fog))

@@ -18,9 +18,11 @@ static func clock_hours(hours: float) -> float:
 	return fposmod(hours, 24.0)
 
 
-## Day of the year (1 to 365, fractional) at a time.
+## Day of the year at a time, 1 to 366, counting on through each day (1.5 is
+## noon of the first), so the sun's and the moon's declinations and the
+## stars' turn with the seasons change smoothly, with no step at midnight.
 static func day_of_year(hours: float, location: _Location) -> float:
-	var year_days := 365.0 * floorf(day_of(hours)) / maxf(location.days_per_year, 1.0)
+	var year_days := 365.0 * day_of(hours) / maxf(location.days_per_year, 1.0)
 	return fposmod(location.start_day_of_year - 1.0 + year_days, 365.0) + 1.0
 
 

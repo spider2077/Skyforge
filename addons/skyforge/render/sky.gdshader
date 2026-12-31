@@ -83,9 +83,30 @@ uniform float cloud_density : hint_range(0.0, 1.0) = 0.5;
 uniform float cloud_puff : hint_range(0.0, 1.0) = 1.0;
 uniform float cloud_bottom = 1500.0;
 uniform float cloud_top = 4500.0;
-// Drift with the wind (x, z) and slow change of shape (y), in metres.
+// The cloud noise is read at p + cloud_offset (metres), so a cloud is drawn
+// at its place in the noise less the offset. Skyforge moves x and z against
+// the wind aloft (wind_direction, below), so the clouds drift with it, and y
+// down, so the noise rises through them and they boil up as they change. It
+// wraps y at 100 km, a whole number of periods of every noise that reads it,
+// so nothing steps there and y stays small.
 uniform vec3 cloud_offset = vec3(0.0);
+// The wind at the clouds' height, a unit vector on the ground plane: the
+// clouds drift and lean, the storm towers' anvils reach and the far rain
+// slants along it. Skyforge veers it with the hour, as it veers the wind
+// near the ground, but gives it none of that wind's gusts.
 uniform vec2 wind_direction = vec2(1.0, 0.0);
+// The clouds' lives (Skyforge builds and sets these; see cloud_life_at()).
+// Where its life is high a cumulus forms and grows; where it falls the cloud
+// thins and evaporates; each place has its own times, a few minutes long.
+uniform sampler3D cloud_life : repeat_enable, filter_linear;
+// x: the time in loops of the life (0 to 1, wrapping); y: the texture's mean
+// and z: one over its spread, which turn a texel into a life of mean 0 and
+// spread 1; w: how far the tops lag the base, in loops a layer height.
+uniform vec4 cloud_life_time = vec4(0.0, 0.5, 6.0, 0.0);
+// How the life moves the cloud shape: x the gain (0: no life), y and z the
+// scale and offset that keep the shape's mean and spread, and with them the
+// mean cover; w how much wispier a dying cloud gets.
+uniform vec4 cloud_life_mix = vec4(0.0, 1.0, 0.0, 0.0);
 uniform int cloud_steps = 64;
 uniform int cloud_light_steps = 6;
 // How far fair-weather cumulus reach, and the cheap stand-ins for the cloud
@@ -113,6 +134,9 @@ uniform float storm_relief : hint_range(0.0, 1.0) = 1.0;
 // Towering storm clouds (cumulonimbus): how many, and the highest tops.
 uniform float towers : hint_range(0.0, 1.0) = 0.0;
 uniform float tower_top = 13000.0;
+// The storm towers' clock, in tower lives at pace 1 (0 to TOWER_LOOP, it
+// wraps): each tower is born, grows, spreads its anvil and decays on it.
+uniform float tower_clock = 0.0;
 // Crepuscular rays: cloud shadows in the air (quality setting).
 uniform bool crepuscular = true;
 // A rainbow, 0 to 1: Skyforge sets it when the sun comes out after rain.
@@ -320,7 +344,10 @@ vec3 clear_sky(vec3 eye, vec3 sun, vec3 moon, vec3 camera, vec3 shaded, int step
 		sky += by_sun;
 	}
 	if (sun.y < -0.15 && moon.y > -0.1) {
-		float moon_e = sun_illuminance * moon_share * moon_illumination * smoothstep(-0.15, -0.3, sun.y);
+		// Faded out as the moon goes down, before the gate: cut off there, the
+		// warm glow low round a moon some 6 degrees down went out in one frame.
+		float moon_e = sun_illuminance * moon_share * moon_illumination * smoothstep(-0.15, -0.3, sun.y)
+				* smoothstep(-0.1, -0.06, moon.y);
 		vec3 by_moon = atmosphere(eye, moon, moon_e, camera.y, max(steps / 2, 6));
 		// The moonlit sky is the day's blue, far darker, and night photographs
 		// show it a deep blue: tinted with the moonlight's blue (the clouds get
@@ -351,41 +378,101 @@ float height_fraction(vec3 p) {
 // base low down, reaching downwind over the rain.
 const float TOWER_CELL = 60000.0;
 const float TOWER_FAR = 110000.0;
+// A tower's life, in fractions of it: grown by TOWER_GROWN, decaying from
+// TOWER_DECAY.x, gone by TOWER_DECAY.y. TOWER_LOOP: the clock's wrap, in
+// lives at pace 1; a multiple of 4, so every pace comes round whole (keep in
+// step with Skyforge's _TOWER_LOOP).
+const float TOWER_GROWN = 0.25;
+const vec2 TOWER_DECAY = vec2(0.65, 0.97);
+const float TOWER_LOOP = 16.0;
 
 // The tower of one cell, if it has one. q: the drifting noise position; y: the
 // real height in metres. Its centre lies at least 22.8 km inside the cell, and
 // only its anvil reaches further.
+//
+// A tower grows as towers passes its cell's hash h.x: it starts 0.01 past it
+// and is full 0.1 past it, and it shrinks back the same way. Towers are
+// opaque, so they grow in size, not only in density: a cumulus forms out of
+// nothing low in the layer and fills out; its rounded top climbs out of the
+// layer to the full height as the column widens; then the anvil spreads, and
+// last the dome rises out of it. A cell with h.x above 0.9 never has one, so
+// at towers 1 every tower can grow full; at towers 0.01 none has any size.
+//
+// Each tower also lives its life on tower_clock: it is born out of clear air
+// and grows as above by TOWER_GROWN of its life, stands mature under its
+// anvil, then decays from TOWER_DECAY.x (see below) and is gone by
+// TOWER_DECAY.y. Each cell has its own pace (0.75 to 1.5 lives a clock unit)
+// and phase, from h, so neighbours are never in step, and each life brings a
+// new tower, from k: another place in the cell, size, height and lumps.
 float tower_in_cell(vec2 cell, vec3 q, float y, float shape) {
 	vec3 h = hash33(vec3(cell, 7.0));
-	if (h.x > towers * 0.9) {
+	float grow = clamp((towers - 0.01 - h.x) / 0.09, 0.0, 1.0);
+	if (h.x > 0.9 || grow <= 0.0) {
 		return 0.0;
 	}
-	float supercell = smoothstep(0.5, 1.0, towers) * mix(0.5, 1.0, h.z);
-	float top = mix(tower_top * 0.75, tower_top, h.y) * (1.0 + 0.1 * supercell);
+	vec2 g = fract(h.yz * vec2(13.7, 9.3) + h.zx * vec2(5.1, 7.9));
+	float pace = (3.0 + floor(g.x * 3.999)) * 0.25;
+	float lives = tower_clock * pace + g.y;
+	float age = fract(lives);
+	float decay = smoothstep(TOWER_DECAY.x, TOWER_DECAY.y, age);
+	grow = min(grow, smoothstep(0.0, TOWER_GROWN, age));
+	if (grow <= 0.0 || decay >= 1.0) {
+		return 0.0;
+	}
+	// Each life's hash: h stepped on by a low-discrepancy sequence. The clock
+	// wraps after a whole number of lives, TOWER_LOOP * pace, and the life it
+	// wraps from counts as life 0 again, so the tower is the same on both
+	// sides. Compared, not taken with mod(): a GPU may divide that number by
+	// itself to just under 1, and the tower would jump to another one.
+	float life = floor(lives);
+	if (life > TOWER_LOOP * pace - 0.5) {
+		life -= TOWER_LOOP * pace;
+	}
+	vec3 k = fract(h + life * vec3(0.7548777, 0.5698403, 0.4301597));
+	float supercell = smoothstep(0.5, 1.0, towers) * mix(0.5, 1.0, k.z);
+	float top = mix(tower_top * 0.75, tower_top, k.y) * (1.0 + 0.1 * supercell);
+	// The young cloud's top lies about a third of the way up the layer; it
+	// reaches the full height by grow 0.75.
+	top = mix(mix(cloud_bottom, min(cloud_top, top), 0.35), top, smoothstep(0.0, 0.75, grow));
 	float ht = (y - cloud_bottom) / (top - cloud_bottom);
 	if (ht > 1.1) {
 		return 0.0;
 	}
-	vec2 centre = (cell + 0.38 + 0.24 * h.yz) * TOWER_CELL;
-	float radius = mix(2500.0, 4200.0, h.z) * (1.0 + 0.5 * supercell);
-	float anvil_len = radius * mix(4.0, 5.2, supercell);
+	vec2 centre = (cell + 0.38 + 0.24 * k.yz) * TOWER_CELL;
+	float radius = mix(2500.0, 4200.0, k.z) * (1.0 + 0.5 * supercell);
+	// Decaying, the anvil spreads on downwind, and wider (b), as it thins, but
+	// no further than the anvil of the biggest tower these towers make
+	// (radius widest) reaches before it decays: tower_density() looks for a
+	// tower only in its own cell and the one upwind, and a bigger anvil would
+	// end in a straight line along a cell's edge.
+	float widest = 4200.0 * (1.0 + 0.5 * smoothstep(0.5, 1.0, towers));
+	float anvil_len = min(radius * (1.0 + 0.2 * decay), widest) * mix(4.0, 5.2, supercell);
+	float anvil_r = min(radius * (1.0 + 0.4 * decay), widest);
+	// The column widens from about half its radius as it climbs; the anvil
+	// spreads from grow 0.5.
+	float column = radius * mix(0.55, 1.0, smoothstep(0.1, 0.8, grow));
+	float anvil = smoothstep(0.5, 1.0, grow);
 	vec2 wind = normalize(wind_direction + vec2(1e-4));
 	vec2 rel = q.xz - centre;
 	float along = dot(rel, wind);
 	float across = dot(rel, vec2(-wind.y, wind.x));
-	float lean = ht * ht * radius * 0.6;
-	float flare = smoothstep(0.55, 0.97, ht);
+	float lean = ht * ht * column * 0.6;
+	float flare = smoothstep(0.55, 0.97, ht) * anvil;
 	float spread = flare * flare;
-	float column_r = radius * (0.8 + 0.3 * ht);
+	// Until the anvil spreads, the top is rounded like the top of a cumulus.
+	float over = max(ht - 0.65, 0.0) / 0.35;
+	float cap = mix(sqrt(max(1.0 - over * over, 0.0)), 1.0, anvil);
+	float column_r = column * (0.8 + 0.3 * ht) * max(cap, 0.02);
 	float shift = anvil_len * 0.42 * spread;
-	// A supercell's base spreads out downwind, low down, over its rain.
-	float skirt = supercell * (1.0 - smoothstep(0.04, 0.25, ht));
+	// A supercell's base spreads out downwind, low down, over its rain, as its
+	// anvil spreads.
+	float skirt = supercell * anvil * (1.0 - smoothstep(0.04, 0.25, ht));
 	float x = along - lean - shift;
 	// Upwind a supercell's anvil overhangs its updraft; an ordinary anvil
 	// barely passes its column.
 	float a = x < 0.0 ? column_r + mix(radius * 0.7 * spread, shift + radius * 0.3 * spread, supercell)
 			: column_r + anvil_len * 0.55 * spread + radius * 1.3 * skirt;
-	float b = column_r + radius * 1.7 * flare + radius * 0.3 * skirt;
+	float b = column_r + anvil_r * 1.7 * flare + radius * 0.3 * skirt;
 	float dist = length(vec2(x / a, across / b));
 	// Far from column, anvil and dome: nothing to sample.
 	if (dist > 1.5) {
@@ -394,25 +481,50 @@ float tower_in_cell(vec2 cell, vec3 q, float y, float shape) {
 	// Turrets and smaller lumps on the column; the anvil smooth, combed into
 	// fibres by the wind, which fan out as it spreads.
 	float fan = 1.0 + max(along, 0.0) / anvil_len * 1.5;
-	float turrets = texture(cloud_shape, q * 0.00028 + h * 3.0).r;
-	float small = texture(cloud_detail, q * 0.0009 + h * 5.0).r;
-	float fibres = texture(cloud_map, vec2(along * 0.00004, across / fan * 0.0004) + h.xy).r;
+	// They boil up the column six times as fast as the layer's noise rises
+	// (q holds it once; whole periods in cloud_offset's wrap).
+	vec3 rising = q + vec3(0.0, 5.0 * cloud_offset.y, 0.0);
+	float turrets = texture(cloud_shape, rising * 0.00028 + k * 3.0).r;
+	float small = texture(cloud_detail, rising * 0.0009 + k * 5.0).r;
+	float fibres = texture(cloud_map, vec2(along * 0.00004, across / fan * 0.0004) + k.xy).r;
 	float bump = mix((turrets - 0.5) * 0.55 + (small - 0.5) * 0.25 + (shape - 0.5) * 0.3,
 			(fibres - 0.5) * 0.4 + (small - 0.5) * 0.1, flare);
-	float body = smoothstep(1.0, 0.8, dist + bump);
+	// While young the cloud is cut back from its edge inwards: at grow 0
+	// nothing is left (the bumps reach only 0.55 below dist). It first shows
+	// as a few small lumps near its middle, where the noise is deepest, and
+	// fills out by grow 0.25.
+	float body = smoothstep(1.0, 0.8, dist + bump + 1.6 * (1.0 - smoothstep(0.0, 0.25, grow)));
 	body *= smoothstep(0.0, 0.02, ht) * smoothstep(1.0, 0.95, ht + (fibres - 0.5) * 0.03);
 	// The anvil is thinner ice, thinner still far out, and its edge is torn
 	// into strands: the cirrus it is turning into.
 	body *= mix(1.0, mix(0.65, 0.3, smoothstep(0.2, 1.0, x / anvil_len)), flare);
+	// Decaying, the column evaporates from its base up, raggedly along its
+	// turrets, and its rain stops; the anvil above lives on, thinning. The
+	// cut starts below the lowest turret (ht - 0.15), so nothing steps as the
+	// decay begins, and ends above the column's top.
+	if (decay > 0.0) {
+		float cut = mix(-0.27, 1.15, smoothstep(0.2, 0.85, decay));
+		body *= mix(smoothstep(cut, cut + 0.12, ht + (turrets - 0.5) * 0.3), 1.0, flare);
+		body *= 1.0 - 0.6 * smoothstep(0.3, 1.0, decay);
+	}
 	float edge = spread * smoothstep(0.6, 0.95, dist);
 	if (edge > 0.0) {
-		float strands = texture(cloud_map, vec2(along * 0.0001, across / fan * 0.0012) + h.yz).r;
+		float strands = texture(cloud_map, vec2(along * 0.0001, across / fan * 0.0012) + k.yz).r;
 		body *= mix(1.0, smoothstep(0.65, 0.35, strands), edge);
 	}
-	// The overshooting dome above the updraft.
-	float dome_r = radius * 0.8 * sqrt(max(1.0 - (ht - 0.93) / 0.17, 0.0));
-	float dome = smoothstep(dome_r, dome_r * 0.7, length(rel - wind * (lean + radius * 0.25)) + (turrets - 0.5) * radius * 0.5) * step(0.93, ht);
-	return clamp(max(body, dome), 0.0, 1.0);
+	// The overshooting dome above the updraft, near full height: it rises out
+	// of the anvil's top and widens. Its radius is worked out without dividing
+	// by dome_grow, which may be tiny, and kept to 1 m or more: smoothstep() is
+	// undefined when its edges meet.
+	float dome = 0.0;
+	float dome_grow = smoothstep(0.75, 1.0, grow) * (1.0 - smoothstep(0.0, 0.3, decay));
+	if (dome_grow > 0.0) {
+		float dome_r = max(radius * 0.8 * sqrt(max(dome_grow * (dome_grow - (ht - 0.93) / 0.17), 0.0)), 1.0);
+		dome = smoothstep(dome_r, dome_r * 0.7, length(rel - wind * (lean + radius * 0.25)) + (turrets - 0.5) * radius * 0.5 * dome_grow)
+				* step(0.93, ht) * step(ht, 0.93 + 0.17 * dome_grow);
+	}
+	// Last the anvil fades out, before the life ends.
+	return clamp(max(body, dome), 0.0, 1.0) * (1.0 - smoothstep(0.75, 1.0, decay));
 }
 
 // q: the drifting noise position; y: the real height in metres.
@@ -430,7 +542,7 @@ float tower_density(vec3 q, float y, float shape) {
 			d = max(d, tower_in_cell(upwind, q, y, shape));
 		}
 	}
-	return d * smoothstep(0.0, 0.3, towers * 2.0);
+	return d;
 }
 
 // Storm bases. Under a rain or thunderstorm cloud the base is not flat: the
@@ -469,7 +581,8 @@ float deck_rise(vec3 flat_q, float perlin) {
 // sun or the moon.
 float deck_shade(vec3 p, float h, vec3 light_dir) {
 	vec3 toward = vec3(light_dir.x, 0.0, light_dir.z) / max(length(light_dir.xz), 1e-4);
-	vec3 q = p + cloud_offset + vec3(wind_direction.x, 0.0, wind_direction.y) * h * 900.0;
+	// The point cloud_density_at() reads, drifted and leant the same way.
+	vec3 q = p + cloud_offset - vec3(wind_direction.x, 0.0, wind_direction.y) * h * 900.0;
 	vec3 here = vec3(q.x, 0.0, q.z);
 	// Measured over 260 m, so the creases between the cells read soft, not
 	// as the hard facets of the cell noise.
@@ -497,12 +610,46 @@ float overcast_share(float eye_y) {
 	return smoothstep(0.55, 1.0, cloud_coverage) * cloud_density * 0.35 * smoothstep(-0.04, 0.05, eye_y);
 }
 
+// The clouds' lives: the noise cloud_life read on a plane through it, square
+// to (1, 1, 3), at the cloud's place (x, z), the plane sliding along (1, 1, 3)
+// with the time. So each place's life rises and falls in its own time, with
+// no drift, and comes round exactly when the time wraps at 1. LIFE_SCALE: the
+// noise's periods a metre (8.3 km; its waves some 2 km across, a few cumulus;
+// keep in step with Skyforge's _LIFE_SCALE). Higher up the time lags (w), so
+// a cloud grows, and dies, from its base up. The life has mean 0 and spread 1,
+// capped at LIFE_MOST (keep in step with Skyforge's _LIFE_MOST).
+const float LIFE_SCALE = 0.00012;
+const float LIFE_MOST = 2.0;
+// Light samples within LIFE_REUSE metres of their view sample take its life;
+// further ones (only HIGH and ULTRA reach so far), and all those of the
+// storm towers' march, whose view samples read none, take the mean life, 0.
+// So the light march reads no life. Neither is exact, and the two err
+// opposite ways: the view sample lies in cloud, where the life is mostly
+// higher than a little way off, which dims the light it gets; the mean life
+// thins the far samples, which brightens it. In the demo the cumulus come
+// out 2% darker on average than if each light sample read its own life (5%
+// at most in a view, at a sun 12 and 40 degrees up), and the storm towers,
+// where their light crosses the cumulus, as bright on average (4% at most
+// in a frame).
+const float LIFE_REUSE = 500.0;
+
+float cloud_life_at(vec3 q, float h) {
+	float time = cloud_life_time.x - cloud_life_time.w * h;
+	vec3 uvw = vec3(q.x, q.z, -(q.x + q.z) / 3.0) * LIFE_SCALE + vec3(1.0, 1.0, 3.0) * time;
+	return min((textureLod(cloud_life, uvw, 0.0).r - cloud_life_time.y) * cloud_life_time.z, LIFE_MOST);
+}
+
 // Density at a point (metres, world space). detail false skips the erosion
 // (light rays); layer false leaves out the layer, only the storm towers.
-float cloud_density_at(vec3 p, bool detail, bool layer) {
+// life: the cloud's life here (cloud_life_at()), or below -50 to read it
+// here, which leaves it as read, for the light samples close by.
+float cloud_density_lived(vec3 p, bool detail, bool layer, inout float life) {
 	float h = height_fraction(p);
-	// The tops lean downwind.
-	vec3 q = p + cloud_offset + vec3(wind_direction.x, 0.0, wind_direction.y) * h * 900.0;
+	// The tops lean downwind: higher up the noise is read further upwind, up
+	// to 900 m at the top, so each shape is drawn further downwind. The storm
+	// bases' relief (deck_shade), the towers' light in the march and the
+	// sunlight Skyforge dims under the clouds read it the same way.
+	vec3 q = p + cloud_offset - vec3(wind_direction.x, 0.0, wind_direction.y) * h * 900.0;
 	vec3 flat_q = vec3(q.x, 0.0, q.z);
 	// A storm base hangs in lobes (deck_rise), and the whole layer drapes
 	// over them: lifted where the base rises, by up to 0.13 of the layer
@@ -527,9 +674,27 @@ float cloud_density_at(vec3 p, bool detail, bool layer) {
 	float local_cover = clamp(cloud_coverage * 1.25 * (0.7 + map * 1.1), 0.0, 1.0);
 	vec4 shape_sample = texture(cloud_shape, q * 0.00011);
 	float worley = 1.0 - texture(cloud_detail, q * 0.00007).r;
-	float base = remap(shape_sample.r, worley * 0.45 - 0.1, 1.0, 0.0, 1.0);
+	float edge = worley * 0.45 - 0.1;
+	// The cloud's life lifts its shape (a cloud forms and grows) or lowers it
+	// (it thins and evaporates), blended so the shape keeps its mean and
+	// spread, and the sky about its mean cover (cloud_life_mix). It is read
+	// all through the layer: a test of where it could make cloud would save
+	// reads, but costs the GPU more than they do.
+	float shape = shape_sample.r;
+	float dying = 0.0;
+	if (layer && cloud_life_mix.x > 0.0) {
+		if (life < -50.0) {
+			life = cloud_life_at(q, h);
+		}
+		shape = (shape + cloud_life_mix.x * life) * cloud_life_mix.y + cloud_life_mix.z;
+		dying = max(-life, 0.0);
+	}
+	float base = remap(shape, edge, 1.0, 0.0, 1.0);
 	base = clamp(base, 0.0, 1.0) * profile;
 	float d = clamp(remap(base, 1.0 - local_cover, 1.0, 0.0, 1.0), 0.0, 1.0);
+	// The layer's own density, before the deck and the towers: a dying
+	// cloud's wisps go with it (below).
+	float own = d;
 	// Under thick cover a deck of stratus closes the gaps: one lumpy sheet
 	// low down, the towers rising out of it. Its top rises and falls over
 	// kilometres, so its thickness, and the light that comes through, vary.
@@ -547,8 +712,11 @@ float cloud_density_at(vec3 p, bool detail, bool layer) {
 		float lumps = clamp(remap(shape_sample.r, 0.25, 0.75, 0.3, 1.0), 0.0, 1.0) * mix(0.5, 1.0, lobes);
 		d = max(d, smoothstep(0.7, 1.0, cloud_coverage) * deck_profile * lumps * (0.5 + 0.5 * cloud_density));
 	}
-	// Anvils: storm cloud spreads out near the top.
-	d = max(d, cloud_density * cloud_density * smoothstep(0.8, 0.95, h) * smoothstep(1.0, 0.96, h) * map * cloud_puff * step(0.9, cloud_coverage));
+	// Anvils: storm cloud spreads out near the top, coming in as the cover
+	// closes (0.85 to 0.95; skipped below, where it is 0).
+	if (cloud_coverage > 0.85) {
+		d = max(d, cloud_density * cloud_density * smoothstep(0.8, 0.95, h) * smoothstep(1.0, 0.96, h) * map * cloud_puff * smoothstep(0.85, 0.95, cloud_coverage));
+	}
 	// Only the layer lives between cloud_bottom and cloud_top; towers rise out.
 	d *= step(p.y, cloud_top) * step(cloud_bottom, p.y) * (layer ? 1.0 : 0.0);
 	d = max(d, tower_density(q, p.y, shape_sample.r));
@@ -556,15 +724,28 @@ float cloud_density_at(vec3 p, bool detail, bool layer) {
 		return 0.0;
 	}
 	if (detail) {
-		vec3 curl = vec3(texture(cloud_shape, q * 0.0007).gb - 0.5, 0.0).xzy * 250.0;
-		float fine = texture(cloud_detail, (q + curl) * 0.0012).r;
-		// Wispy at the bottom, billowy at the top.
-		float erode = mix(1.0 - fine, fine, clamp(h * 4.0, 0.0, 1.0)) * 0.45;
+		// The fine noise boils up through the cloud four times as fast as the
+		// shape rises (q holds the rise once; whole periods in the wrap).
+		vec3 boiling = q + vec3(0.0, 3.0 * cloud_offset.y, 0.0);
+		vec3 curl = vec3(texture(cloud_shape, boiling * 0.0007).gb - 0.5, 0.0).xzy * 250.0;
+		float fine = texture(cloud_detail, (boiling + curl) * 0.0012).r;
+		// Wispy at the bottom, billowy at the top; a dying cloud goes wispy
+		// as it evaporates, by the layer's own share of the density: a tower
+		// or the deck about it keeps its edges.
+		dying *= clamp(own / max(d, 1e-4), 0.0, 1.0);
+		float billow = clamp(h * 4.0, 0.0, 1.0) * clamp(1.0 - cloud_life_mix.w * dying, 0.4, 1.0);
+		float erode = mix(1.0 - fine, fine, billow) * 0.45;
 		// Towers keep firmer edges than fair-weather cumulus.
 		erode *= p.y > cloud_top ? 0.7 : 1.0;
 		d = clamp(remap(d, erode, 1.0, 0.0, 1.0), 0.0, 1.0);
 	}
 	return d * (0.4 + 1.8 * cloud_density);
+}
+
+// The same, reading the life here.
+float cloud_density_at(vec3 p, bool detail, bool layer) {
+	float life = -100.0;
+	return cloud_density_lived(p, detail, layer, life);
 }
 
 // How far a ray of elevation sine e goes before it has climbed rise metres
@@ -615,13 +796,15 @@ vec4 march_clouds(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color, float
 	if (t1 <= t0) {
 		return vec4(0.0);
 	}
-	// Lit by the moon (sky() picks it once the sun is some 6 degrees down),
-	// the light diffused through broken cloud is lifted, see moon_cloud_glow.
-	// It comes in with the moonlit sky as the twilight fades: until then the
-	// eye is still open far, and the lift would show many times too bright.
+	// By moonlight the light diffused through broken cloud is lifted, see
+	// moon_cloud_glow. The lift comes in as sky() turns the light to the
+	// moon, and it shows as the moon's light comes in with the moonlit sky
+	// as the twilight fades: until then the eye is still open far, and the
+	// lift would show many times too bright. By then the light has turned to
+	// the moon, so moon_lean below leans the lift towards it.
 	// A deck has its own diffused light below, so it is left out where that
 	// takes over.
-	float moon_lift = moon_cloud_glow * smoothstep(-0.15, -0.3, normalize(sun_direction).y)
+	float moon_lift = moon_cloud_glow * smoothstep(-0.1, -0.15, normalize(sun_direction).y)
 			* (1.0 - smoothstep(0.6, 1.0, cloud_coverage));
 	// A ray that meets the layer far off, within a degree or two of the
 	// horizon, sees it through so much air that most of its own light and
@@ -683,8 +866,11 @@ vec4 march_clouds(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color, float
 			}
 			continue;
 		}
-		// Level of detail: the fine erosion only within 30 km.
-		float d = cloud_density_at(p, t < 30000.0, layer);
+		// Level of detail: the fine erosion only within 30 km. The life read
+		// here serves the light samples close by. The storm towers' march
+		// (layer false) reads none, and its light samples take the mean life.
+		float life = layer ? -100.0 : 0.0;
+		float d = cloud_density_lived(p, t < 30000.0, layer, life);
 		empty_run = d > 0.002 ? 0 : empty_run + 1;
 		if (empty_run > 10 && coarse > fine_len) {
 			step_len = coarse;
@@ -702,7 +888,11 @@ vec4 march_clouds(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color, float
 			depth = d * travelled;
 			for (int j = 0; j < light_n; j++) {
 				travelled += reach;
-				depth += cloud_density_at(p + light_dir * (travelled - reach * 0.5), j < 2, true) * reach;
+				float ahead = travelled - reach * 0.5;
+				// Close by, the view sample's life; further on, the mean life
+				// (see LIFE_REUSE).
+				float light_life = ahead < LIFE_REUSE ? life : 0.0;
+				depth += cloud_density_lived(p + light_dir * ahead, j < 2, true, light_life) * reach;
 				reach *= 2.0;
 			}
 			float od = depth * SIGMA_LIGHT;
@@ -725,7 +915,8 @@ vec4 march_clouds(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color, float
 			float in_tower = p.y > cloud_top ? 1.0 : 0.0;
 			if (in_tower < 1.0 && towers > 0.01 && d > 0.3) {
 				float h_here = height_fraction(p);
-				vec3 q_here = p + cloud_offset + vec3(wind_direction.x, 0.0, wind_direction.y) * h_here * 900.0;
+				// The point cloud_density_at() reads.
+				vec3 q_here = p + cloud_offset - vec3(wind_direction.x, 0.0, wind_direction.y) * h_here * 900.0;
 				in_tower = smoothstep(0.2, 0.8, tower_density(q_here, p.y, 0.5));
 			}
 			if (in_tower > 0.0) {
@@ -856,10 +1047,13 @@ vec4 cirrus_layer(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color) {
 	vec2 p = origin.xz + eye.xz * t + cloud_offset.xz * 1.6;
 	// Low down the far cumulus hide it by their own alpha, as far as the
 	// layer is marched (layer_reach): sky() lays the cirrus behind them.
-	// Fibres (mares' tails): stretched along the wind, but curled by two
-	// octaves of warp, so no streak runs straight (a straight one would read
-	// as a contrail).
-	vec2 along = normalize(wind_direction + vec2(1e-4));
+	// Fibres (mares' tails): stretched along the prevailing wind, the one
+	// skyforge.gd turns the wind from, but curled by two octaves of warp, so
+	// no streak runs straight (a straight one would read as a contrail). The
+	// frame stays put: it turns about the noise's origin, which drifts tens
+	// of kilometres off within the hour, so turned with the wind it swept the
+	// whole sheet across the sky at every gust and veer.
+	vec2 along = normalize(vec2(1.0, 0.3));
 	vec2 q = vec2(dot(p, along) * 0.35, dot(p, vec2(-along.y, along.x)));
 	vec2 warp = vec2(texture(cirrus_map, q * 0.000018).r, texture(cirrus_map, q * 0.000018 + 0.5).r) - 0.5;
 	q += warp * 8000.0;
@@ -881,12 +1075,14 @@ vec4 cirrus_layer(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color) {
 	float c = dot(eye, light_dir);
 	float phase = mix(hg(c, 0.75), hg(c, 0.1), 0.6) * 4.0 * PI;
 	// The sun as it is up there: the sheet keeps it minutes after the ground
-	// has lost it, and its last light is gold, then pink.
+	// has lost it, and its last light is gold, then pink. It fades out as the
+	// sun goes from 4 to 6 degrees down, before sky() turns the light to the
+	// moon: the sheet low towards the sun still holds a little of it there.
 	vec3 sun_dir = normalize(sun_direction);
 	vec3 sheet_light = light_color;
 	if (sun_dir.y > -0.1) {
 		vec3 sheet = normalize(vec3(eye.x * t, PLANET_R, eye.z * t)) * (PLANET_R + altitude + cirrus_height);
-		sheet_light = light_transmittance(sheet, sun_dir) * sun_illuminance * 0.09;
+		sheet_light = light_transmittance(sheet, sun_dir) * sun_illuminance * 0.09 * smoothstep(-0.1, -0.07, sun_dir.y);
 	}
 	vec3 light = sheet_light * phase * 0.5 + sky_zenith * 0.8;
 	// The air between the eye and the sheet dims and warms its light; of the
@@ -932,12 +1128,20 @@ vec4 rain_shafts(vec3 origin, vec3 eye, vec3 light_color, float jitter) {
 	vec3 light = vec3(0.0);
 	vec3 veil = (sky_horizon * 0.55 + light_color * 0.02);
 	float near = 1500.0;
-	// Storm towers rain far away: look further when there are any.
-	float far = towers > 0.01 ? 70000.0 : 30000.0;
-	int STEPS = towers > 0.01 ? 20 : 10;
-	for (int i = 0; i < STEPS; i++) {
-		float f = (float(i) + jitter) / float(STEPS);
-		float t = near * pow(far / near, f);
+	// Storm towers rain far away: with towers about, look out to 70 km, not
+	// 30 km. The samples keep the same spacing (20 steps to 70 km), so none
+	// slides as towers changes; the range grows outward instead, as the first
+	// towers grow (towers 0.01 to 0.11), and the last step counts only its
+	// share. Without towers that is 15.6 steps to 30 km.
+	float ratio = pow(70000.0 / near, 0.05);
+	float far = mix(30000.0, 70000.0, smoothstep(0.01, 0.11, towers));
+	float steps = 20.0 * log(far / near) / log(70000.0 / near);
+	// Drizzle fades in from rain 0.01, where the check above skips the shafts.
+	float falling = rain * smoothstep(0.01, 0.04, rain);
+	// Less a little, so a rounding error at 20 steps adds no empty step.
+	int count = int(ceil(steps - 0.001));
+	for (int i = 0; i < count; i++) {
+		float t = near * pow(ratio, float(i) + jitter);
 		vec3 p = origin + eye * t;
 		p.y += t * t * (0.5 / PLANET_R);
 		if (p.y > cloud_bottom) {
@@ -950,7 +1154,7 @@ vec4 rain_shafts(vec3 origin, vec3 eye, vec3 light_color, float jitter) {
 		// Streaky, falling, and leaning with the wind.
 		vec2 s = q.xz + vec2(wind_direction.x, wind_direction.y) * (cloud_bottom - p.y) * 0.35;
 		float streak = texture(cloud_map, vec2(s.x * 0.0009 + s.y * 0.0003, p.y * 0.00002)).r;
-		float density = shaft * rain;
+		float density = shaft * falling;
 		// Soft where it leaves the cloud base, and lost in the haze far off:
 		// no hard-edged curtains standing on the horizon.
 		density *= smoothstep(0.0, 900.0, cloud_bottom - p.y) * exp(-t * (1.0 + haze) / 30000.0);
@@ -973,7 +1177,7 @@ vec4 rain_shafts(vec3 origin, vec3 eye, vec3 light_color, float jitter) {
 		vec3 storm_shade = sky_horizon * 0.4 * mix(1.0, 0.35, storm);
 		vec3 shade = (veil * density + storm_shade * storm_rain) / max(density + storm_rain, 1e-6);
 		density = (density + storm_rain) * mix(0.6, 1.0, streak) * 0.00012;
-		float step_len = t * (pow(far / near, 1.0 / float(STEPS)) - 1.0);
+		float step_len = t * (ratio - 1.0) * min(steps - float(i), 1.0);
 		float absorb = exp(-density * step_len);
 		light += transmittance * shade * (1.0 - absorb);
 		transmittance *= absorb;
@@ -1215,6 +1419,9 @@ float cloud_shadow(vec3 wp, vec3 s, vec3 camera) {
 // low sun; away from it the blue of the high air, above every shadow, fills
 // in between them: the shadows turn blue while the shafts stay gold.
 vec3 sun_shafts(vec3 camera, vec3 eye, vec3 s, int steps) {
+	// Below 1.15 degrees the shadows are not looked for: a ray to the sun
+	// runs on for 75 km and more under the layer. The rays fade out on the
+	// way down to there, so the sky's glow does not step as they go.
 	if (!crepuscular || s.y < 0.02 || eye.y < 0.002 || camera.y >= cloud_top || (cloud_coverage < 0.02 && towers < 0.01)) {
 		return vec3(0.0);
 	}
@@ -1244,7 +1451,7 @@ vec3 sun_shafts(vec3 camera, vec3 eye, vec3 s, int steps) {
 		shaded += exp(-depth) * light_transmittance(p, s) * scatter * (1.0 - cloud_shadow(wp, s, camera)) * dt;
 		depth += ext * (dt * 0.5);
 	}
-	return shaded;
+	return shaded * smoothstep(0.02, 0.04, s.y);
 }
 
 // How much of the sun's disk the cloud layer lets through along the eye's ray:
@@ -1304,6 +1511,19 @@ vec3 sky_behind(vec3 sky, vec3 eye, vec3 sun, vec3 light_color, bool polarize) {
 	return mix(sky, overcast_sky(eye, light_color), grey * 0.9 * smoothstep(-0.04, 0.05, eye.y));
 }
 
+// The light on the clouds turning from a towards b by w, 0 to 1: along the
+// great circle between them at an even pace. A little of the zenith in the
+// way it sets out picks the circle through the zenith when b is opposite a
+// (a must not point straight up); the last term takes out what that leaves,
+// so the turn ends on b.
+vec3 turn_light(vec3 a, vec3 b, float w) {
+	float cos_ab = clamp(dot(a, b), -1.0, 1.0);
+	vec3 way = normalize(b - a * cos_ab + (UP - a * a.y) * 0.001);
+	vec3 end = a * cos_ab + way * sqrt(1.0 - cos_ab * cos_ab);
+	float angle = acos(cos_ab) * w;
+	return normalize(a * cos(angle) + way * sin(angle) + (b - end) * w);
+}
+
 void sky() {
 	vec3 eye = EYEDIR;
 	vec3 sun = normalize(sun_direction);
@@ -1311,11 +1531,27 @@ void sky() {
 	float moon_up = smoothstep(-0.05, 0.1, moon.y);
 	float daylight = smoothstep(-0.12, 0.25, sun.y);
 	float darkness = 1.0 - smoothstep(-0.2, 0.02, sun.y);
-	bool moonlit = sun.y < -0.1;
-	vec3 light_dir = moonlit ? moon : normalize(vec3(sun.x, max(sun.y, 0.02), sun.z));
-	vec3 light_color = moonlit
-			? vec3(0.75, 0.82, 1.0) * sun_illuminance * moon_share * moon_illumination * moon_up * 0.12
-			: sun_transmittance * sun_illuminance * 0.09;
+	// The light on the clouds. The sun's, held just above the horizon, goes
+	// out with the air at the camera (sun_transmittance), some 2 degrees
+	// down; the cirrus keeps its own a little longer (cirrus_layer()). The
+	// moon's comes in with the moonlit sky (clear_sky()), as the sun goes
+	// from 9 to 17 degrees down: switched on at once, it lit the clouds far
+	// brighter than the twilit sky behind them. In between, 6 to 9 degrees
+	// down, the light turns from the sun to the moon while none falls on the
+	// clouds, so what follows its direction alone never steps: the light
+	// march's depth in the ambient under thick cloud, and a storm base's
+	// relief. The sun's share ends with the turn, whatever sun_transmittance
+	// holds.
+	vec3 sun_light_dir = normalize(vec3(sun.x, max(sun.y, 0.02), sun.z));
+	float to_moon = smoothstep(-0.1, -0.15, sun.y);
+	vec3 light_dir = sun_light_dir;
+	if (to_moon >= 1.0) {
+		light_dir = moon;
+	} else if (to_moon > 0.0) {
+		light_dir = turn_light(sun_light_dir, moon, to_moon);
+	}
+	vec3 light_color = sun_transmittance * sun_illuminance * 0.09 * (1.0 - to_moon)
+			+ vec3(0.75, 0.82, 1.0) * sun_illuminance * moon_share * moon_illumination * moon_up * 0.12 * smoothstep(-0.15, -0.3, sun.y);
 
 	if (AT_CUBEMAP_PASS && (AT_QUARTER_RES_PASS || AT_HALF_RES_PASS)) {
 		// Godot draws the quarter and half-res passes for the radiance
@@ -1457,7 +1693,16 @@ void sky() {
 				if (r2 < 1.0) {
 					vec3 normal = normalize(offset - moon * sqrt(1.0 - r2));
 					float lit = smoothstep(-0.05, 0.12, dot(normal, sun));
-					float maria = 0.62 + 0.38 * smoothstep(0.35, 0.65, texture(cloud_map, offset.xy * 0.22 + 0.37).r);
+					// The maria are fixed to the face, and the face to the turning
+					// sky: its north towards the celestial pole (star_frame's third
+					// row, in world space). So it turns with the sky through the
+					// night, as the real moon's does. Taken in world x and y, the
+					// face changed shape as the moon crossed the sky, squeezed into
+					// bands as it rose and set.
+					vec3 pole = vec3(star_frame[0][2], star_frame[1][2], star_frame[2][2]);
+					vec3 east = normalize(cross(pole, moon));
+					vec2 face = vec2(dot(offset, east), dot(offset, cross(moon, east)));
+					float maria = 0.62 + 0.38 * smoothstep(0.35, 0.65, texture(cloud_map, face * 0.22 + 0.37).r);
 					float limb = mix(0.75, 1.0, sqrt(1.0 - r2));
 					float edge = smoothstep(1.0, 0.9, r2);
 					vec3 moon_disk = vec3(0.98, 0.95, 0.9) * (lit * 1.6 * limb + 0.012) * maria;
