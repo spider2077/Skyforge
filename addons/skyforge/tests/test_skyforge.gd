@@ -555,14 +555,18 @@ func _test_cloud_life() -> bool:
 	_expect(sky._cloud_life >= 0.0 and sky._cloud_life < 1e-4, "the life clock went past 1 to %f" % sky._cloud_life)
 	_expect(sky._tower_clock >= 0.0 and sky._tower_clock < 1e-4, "the tower clock went past its wrap to %f" % sky._tower_clock)
 	_expect(sky._cloud_offset.y > _Skyforge._CLOUD_WRAP - 1.0 and sky._cloud_offset.y < _Skyforge._CLOUD_WRAP, "the rising cloud noise wrapped to %f" % sky._cloud_offset.y)
-	# The sky gets both clocks, compared mid-loop: just past a wrap they are
-	# too small for is_equal_approx, which passes anything within 1e-5.
+	# The sky gets both clocks: just past the wraps, which catches a clock
+	# sent before it wraps, and mid-loop, since next to 0 is_equal_approx
+	# passes anything within 1e-5.
+	var life_time: Variant = sky.sky_material.get_shader_parameter(&"cloud_life_time")
+	var clock_uniform: Variant = sky.sky_material.get_shader_parameter(&"tower_clock")
+	_expect(life_time is Vector4 and is_equal_approx(life_time.x, sky._cloud_life) and clock_uniform is float and is_equal_approx(clock_uniform, sky._tower_clock), "just past the wraps the sky's clocks are %s and %s, Skyforge's %f and %f" % [life_time, clock_uniform, sky._cloud_life, sky._tower_clock])
 	sky._cloud_life = 0.42
 	sky._tower_clock = 7.3
 	sky._process(0.0)
-	var life_time: Variant = sky.sky_material.get_shader_parameter(&"cloud_life_time")
+	life_time = sky.sky_material.get_shader_parameter(&"cloud_life_time")
+	clock_uniform = sky.sky_material.get_shader_parameter(&"tower_clock")
 	_expect(life_time is Vector4 and is_equal_approx(life_time.x, 0.42), "the sky's life clock is %s, Skyforge's 0.42" % [life_time])
-	var clock_uniform: Variant = sky.sky_material.get_shader_parameter(&"tower_clock")
 	_expect(clock_uniform is float and is_equal_approx(clock_uniform, 7.3), "the sky's tower clock is %s, Skyforge's 7.3" % [clock_uniform])
 	# The blend the sky draws the lives with: none in a nearly clear sky or
 	# under a closed deck, in full under fair cumulus, always keeping the

@@ -305,13 +305,18 @@ across 20 capture shots (every weather, by day and by night):
 
 | Setting | GPU ms a frame |
 |---|---|
-| LOW | 1.7 to 3.5 |
-| MEDIUM | 2.3 to 5.3 |
-| HIGH | 3.2 to 7.6 |
-| ULTRA | 3.5 to 8.1 |
+| LOW | 1.9 to 3.9 |
+| MEDIUM | 2.7 to 6.1 |
+| HIGH | 3.3 to 7.5 |
+| ULTRA | 3.6 to 9.1 |
 
-LOW to HIGH were measured with 0.2.0 and ULTRA with 0.3.0. The same shot
-varies by about 0.5 ms from one run to the next.
+All four were measured with 0.4.1. The same shot varies by about 0.3 ms from
+one run to the next, now and then by up to 2 ms.
+
+Of what 0.4 added, the clouds' lives cost the most: in the demo they add 10 to
+20% to a frame's GPU time on ULTRA, 0.4 to 0.7 ms on average, and up to 10%
+(0.2 ms) on LOW to HIGH. The fog's drifting patches add a few per cent at
+most, in thick weather.
 
 What keeps it cheap:
 - a fog's patches and wisps share the dust storm's fog volume and the clouds'
@@ -321,9 +326,8 @@ What keeps it cheap:
   with no loop, in the sky and on the CPU alike;
 - the cloud march skips empty space, and past 20 to 30 km it drops the fine
   erosion noise and half the light samples;
-- the clouds' lives cost one small texture read a sample in the cloud layer
-  and none in the light samples: those close by take the life of the sample
-  they light, the others the mean life;
+- a cloud's life is one read of a small 64³ texture, at each sample in the
+  cloud layer and at each light sample;
 - a ray that meets the layer far off, near the horizon, takes down to a
   quarter of the steps, and the cirrus is skipped where the clouds hide it;
 - the ambient cubemap uses 8 atmosphere samples, since it is blurred anyway,

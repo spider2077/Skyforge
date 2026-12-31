@@ -444,7 +444,10 @@ float tower_in_cell(vec2 cell, vec3 q, float y, float shape) {
 	// no further than the anvil of the biggest tower these towers make
 	// (radius widest) reaches before it decays: tower_density() looks for a
 	// tower only in its own cell and the one upwind, and a bigger anvil would
-	// end in a straight line along a cell's edge.
+	// end in a straight line along a cell's edge. The biggest itself already
+	// does, a little: above towers 0.8 or so, in a diagonal wind, its flank
+	// reaches past those cells by up to some 1.5 km where the noise draws its
+	// thin, torn fringe out furthest (3.3 km at the noise's extremes).
 	float widest = 4200.0 * (1.0 + 0.5 * smoothstep(0.5, 1.0, towers));
 	float anvil_len = min(radius * (1.0 + 0.2 * decay), widest) * mix(4.0, 5.2, supercell);
 	float anvil_r = min(radius * (1.0 + 0.4 * decay), widest);
@@ -620,18 +623,6 @@ float overcast_share(float eye_y) {
 // capped at LIFE_MOST (keep in step with Skyforge's _LIFE_MOST).
 const float LIFE_SCALE = 0.00012;
 const float LIFE_MOST = 2.0;
-// Light samples within LIFE_REUSE metres of their view sample take its life;
-// further ones (only HIGH and ULTRA reach so far), and all those of the
-// storm towers' march, whose view samples read none, take the mean life, 0.
-// So the light march reads no life. Neither is exact, and the two err
-// opposite ways: the view sample lies in cloud, where the life is mostly
-// higher than a little way off, which dims the light it gets; the mean life
-// thins the far samples, which brightens it. In the demo the cumulus come
-// out 2% darker on average than if each light sample read its own life (5%
-// at most in a view, at a sun 12 and 40 degrees up), and the storm towers,
-// where their light crosses the cumulus, as bright on average (4% at most
-// in a frame).
-const float LIFE_REUSE = 500.0;
 
 float cloud_life_at(vec3 q, float h) {
 	float time = cloud_life_time.x - cloud_life_time.w * h;
@@ -641,9 +632,7 @@ float cloud_life_at(vec3 q, float h) {
 
 // Density at a point (metres, world space). detail false skips the erosion
 // (light rays); layer false leaves out the layer, only the storm towers.
-// life: the cloud's life here (cloud_life_at()), or below -50 to read it
-// here, which leaves it as read, for the light samples close by.
-float cloud_density_lived(vec3 p, bool detail, bool layer, inout float life) {
+float cloud_density_at(vec3 p, bool detail, bool layer) {
 	float h = height_fraction(p);
 	// The tops lean downwind: higher up the noise is read further upwind, up
 	// to 900 m at the top, so each shape is drawn further downwind. The storm
@@ -678,14 +667,12 @@ float cloud_density_lived(vec3 p, bool detail, bool layer, inout float life) {
 	// The cloud's life lifts its shape (a cloud forms and grows) or lowers it
 	// (it thins and evaporates), blended so the shape keeps its mean and
 	// spread, and the sky about its mean cover (cloud_life_mix). It is read
-	// all through the layer: a test of where it could make cloud would save
-	// reads, but costs the GPU more than they do.
+	// all through the layer, by the light samples too: a test of where it
+	// could make cloud would save reads, but costs the GPU more than they do.
 	float shape = shape_sample.r;
 	float dying = 0.0;
 	if (layer && cloud_life_mix.x > 0.0) {
-		if (life < -50.0) {
-			life = cloud_life_at(q, h);
-		}
+		float life = cloud_life_at(q, h);
 		shape = (shape + cloud_life_mix.x * life) * cloud_life_mix.y + cloud_life_mix.z;
 		dying = max(-life, 0.0);
 	}
@@ -740,12 +727,6 @@ float cloud_density_lived(vec3 p, bool detail, bool layer, inout float life) {
 		d = clamp(remap(d, erode, 1.0, 0.0, 1.0), 0.0, 1.0);
 	}
 	return d * (0.4 + 1.8 * cloud_density);
-}
-
-// The same, reading the life here.
-float cloud_density_at(vec3 p, bool detail, bool layer) {
-	float life = -100.0;
-	return cloud_density_lived(p, detail, layer, life);
 }
 
 // How far a ray of elevation sine e goes before it has climbed rise metres
@@ -866,11 +847,8 @@ vec4 march_clouds(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color, float
 			}
 			continue;
 		}
-		// Level of detail: the fine erosion only within 30 km. The life read
-		// here serves the light samples close by. The storm towers' march
-		// (layer false) reads none, and its light samples take the mean life.
-		float life = layer ? -100.0 : 0.0;
-		float d = cloud_density_lived(p, t < 30000.0, layer, life);
+		// Level of detail: the fine erosion only within 30 km.
+		float d = cloud_density_at(p, t < 30000.0, layer);
 		empty_run = d > 0.002 ? 0 : empty_run + 1;
 		if (empty_run > 10 && coarse > fine_len) {
 			step_len = coarse;
@@ -889,10 +867,7 @@ vec4 march_clouds(vec3 origin, vec3 eye, vec3 light_dir, vec3 light_color, float
 			for (int j = 0; j < light_n; j++) {
 				travelled += reach;
 				float ahead = travelled - reach * 0.5;
-				// Close by, the view sample's life; further on, the mean life
-				// (see LIFE_REUSE).
-				float light_life = ahead < LIFE_REUSE ? life : 0.0;
-				depth += cloud_density_lived(p + light_dir * ahead, j < 2, true, light_life) * reach;
+				depth += cloud_density_at(p + light_dir * ahead, j < 2, true) * reach;
 				reach *= 2.0;
 			}
 			float od = depth * SIGMA_LIGHT;
