@@ -40,12 +40,17 @@ and the stars move with the clock.
 Open this folder in **Godot 4.8** or later and press Play: the demo scene runs.
 
 Keys:
+- `W` `A` `S` `D` or the arrow keys move, `Shift` runs and the mouse looks;
+  after `Esc`, a click takes the mouse back;
 - `1` to `0`, `-` and `=` pick a weather;
-- `T` moves the time;
-- `L` strikes lightning;
-- `I` goes indoors;
+- `T` and `Shift`+`T` move the time an hour, `[` and `]` slow and speed the
+  clock, and `Space` pauses it;
 - `Q` steps the quality;
-- arrow keys move and the mouse looks.
+- `L` strikes lightning and `I` goes indoors;
+- `H` shows less text, then none, and `F11` toggles full screen.
+
+The text on screen shows the time, the weather, the quality, the frame rate
+and the GPU time of a frame.
 
 ## Use it in your game
 

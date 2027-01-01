@@ -1,9 +1,12 @@
 extends Node3D
 ## Skyforge demo: a ground plane, a few blocks and a free-look camera under a
-## fast clock. Keys: 1-0, - and = pick a weather (the last three are light,
-## moderate and heavy snow), T and Shift+T move the time, Space pauses the
-## clock, L strikes lightning, I toggles indoors, Q steps the quality.
-## Arrow keys move, the mouse looks.
+## fast clock. WASD or the arrow keys move (Shift runs) and the mouse looks;
+## after Esc, a click takes the mouse back. 1-0, - and = pick a weather (the
+## last three are light, moderate and heavy snow), T and Shift+T move the time
+## an hour, [ and ] slow and speed the clock, Space pauses it, L strikes
+## lightning, I toggles indoors, Q steps the quality, H shows less text, then
+## none, and F11 toggles full screen. The text also shows the frame rate and
+## the GPU time of a frame.
 ##
 ## Started with the user argument --agent-run (after "--" on the command line),
 ## as an AI agent or a script runs it beside someone at work, the demo stays
@@ -15,9 +18,22 @@ extends Node3D
 
 const BACKGROUND_ARG := "--agent-run"
 const BACKGROUND_VOLUME := 0.25
+## Walking and running speeds (metres a second), the eye's height above the
+## ground and how high the camera may climb.
+const WALK := 12.0
+const RUN := 80.0
+const EYE := 1.7
+const CEILING := 120.0
+## The clock's paces, game seconds a real second: real time, ten times, an hour
+## a minute, an hour in 15 seconds (the start), in 4 seconds and in 1.
+const PACES: Array[float] = [1.0, 10.0, 60.0, 240.0, 960.0, 3600.0]
 
 const NAMES: Array[StringName] = [&"clear", &"fair", &"windy", &"cloudy", &"dust_storm",
 		&"overcast", &"rain", &"thunderstorm", &"fog", &"light_snow", &"snow", &"heavy_snow"]
+## The keys that pick them, by their place on the keyboard, and their labels.
+const WEATHER_KEYS: Array[int] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8,
+		KEY_9, KEY_0, KEY_MINUS, KEY_EQUAL]
+const WEATHER_LABELS := "1234567890-="
 
 const _Skyforge := preload("res://addons/skyforge/skyforge.gd")
 
@@ -25,12 +41,18 @@ const _Skyforge := preload("res://addons/skyforge/skyforge.gd")
 @onready var label: Label = $UI/Label
 @onready var camera: Camera3D = $Camera3D
 
+## The text: 0 the state and the keys, 1 the state only, 2 none.
+var overlay := 0
 var _yaw := 0.0
 var _pitch := 0.1
+var _gpu_ms := 0.0
 var _background := OS.get_cmdline_user_args().has(BACKGROUND_ARG)
 
 
 func _ready() -> void:
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	label.add_theme_color_override(&"font_outline_color", Color.BLACK)
+	label.add_theme_constant_override(&"outline_size", 5)
 	if not _background:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
@@ -49,31 +71,40 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	var move := Vector3(Input.get_axis(&"ui_left", &"ui_right"), 0, Input.get_axis(&"ui_up", &"ui_down"))
-	camera.global_position += camera.global_basis * move * delta * 12.0
 	camera.rotation = Vector3(_pitch, _yaw, 0)
-	var clock := fposmod(sky.hours, 24.0)
-	label.text = "%02d:%02d  %s  wind %.2f  wet %.2f  snow %.2f  %.0f C  %s%s\n1-0 - = weather · T time · Space pause · L lightning · I indoors · Q quality" % [
-		int(clock), int(fmod(clock, 1.0) * 60.0), sky.weather.current, sky.wind_strength,
-		sky.weather.wetness, sky.weather.snow_cover, sky.weather.temperature_c,
-		["LOW", "MEDIUM", "HIGH", "ULTRA"][sky.quality], "  (indoors)" if sky.is_indoors() else ""]
+	var move := Vector3(Input.get_axis(&"ui_left", &"ui_right") + _held(KEY_A, KEY_D), 0,
+			Input.get_axis(&"ui_up", &"ui_down") + _held(KEY_W, KEY_S)).limit_length(1.0)
+	var speed := RUN if Input.is_key_pressed(KEY_SHIFT) else WALK
+	var at := camera.global_position + camera.global_basis * move * delta * speed
+	at.y = clampf(at.y, EYE, CEILING)
+	camera.global_position = at
+	var gpu := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	_gpu_ms = lerpf(_gpu_ms, gpu, minf(delta * 4.0, 1.0))
+	label.visible = overlay < 2
+	if label.visible:
+		label.text = _state() if overlay == 1 else _state() + "\n" + _help()
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or _background):
 		_yaw -= event.relative.x * 0.003
 		_pitch = clampf(_pitch - event.relative.y * 0.003, -1.4, 1.4)
+	var click := event as InputEventMouseButton
+	if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT and not _background:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	var key := event as InputEventKey
 	if key == null or not key.pressed or key.echo:
 		return
-	if key.keycode >= KEY_0 and key.keycode <= KEY_9:
-		var index := (key.keycode - KEY_1 + 10) % 10
-		sky.set_weather(NAMES[index], 0.1)
+	var weather := WEATHER_KEYS.find(key.physical_keycode)
+	if weather >= 0:
+		sky.set_weather(NAMES[weather], 0.1)
+		return
+	match key.physical_keycode:
+		KEY_BRACKETLEFT:
+			_step_pace(-1)
+		KEY_BRACKETRIGHT:
+			_step_pace(1)
 	match key.keycode:
-		KEY_MINUS:
-			sky.set_weather(NAMES[10], 0.1)
-		KEY_EQUAL:
-			sky.set_weather(NAMES[11], 0.1)
 		KEY_Q:
 			sky.quality = ((sky.quality + 1) % 4) as _Skyforge.Quality
 		KEY_T:
@@ -84,5 +115,51 @@ func _unhandled_input(event: InputEvent) -> void:
 			sky.lightning.strike()
 		KEY_I:
 			sky.set_indoors(not sky.is_indoors())
+		KEY_H:
+			overlay = (overlay + 1) % 3
+		KEY_F11:
+			var window := get_window()
+			var full := window.mode == Window.MODE_FULLSCREEN or window.mode == Window.MODE_EXCLUSIVE_FULLSCREEN
+			window.mode = Window.MODE_WINDOWED if full else Window.MODE_FULLSCREEN
 		KEY_ESCAPE:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+## The time, the weather, the quality, the clock's pace and the frame's cost.
+func _state() -> String:
+	var clock := fposmod(sky.hours, 24.0)
+	var pace := "clock paused"
+	if sky.drive_time:
+		pace = "clock ×%s" % (str(roundi(sky.time_scale)) if sky.time_scale >= 1.0 else String.num(sky.time_scale, 2))
+	return "%02d:%02d  %s  wind %.2f  wet %.2f  snow %.2f  %.0f C  %s%s  ·  %s  ·  %d fps, GPU %.1f ms" % [
+			int(clock), int(fmod(clock, 1.0) * 60.0), sky.weather.current, sky.wind_strength,
+			sky.weather.wetness, sky.weather.snow_cover, sky.weather.temperature_c,
+			["LOW", "MEDIUM", "HIGH", "ULTRA"][sky.quality], "  (indoors)" if sky.is_indoors() else "",
+			pace, Engine.get_frames_per_second(), _gpu_ms]
+
+
+## The keys.
+func _help() -> String:
+	var weathers := PackedStringArray()
+	for i in NAMES.size():
+		weathers.append("%s %s" % [WEATHER_LABELS[i], String(NAMES[i]).replace("_", " ")])
+	return "\n".join(PackedStringArray([
+			"WASD or the arrows move, Shift runs, the mouse looks; after Esc, a click takes the mouse back",
+			"Weather:  " + "   ".join(weathers.slice(0, 6)),
+			"              " + "   ".join(weathers.slice(6)),
+			"T / Shift+T an hour on / back   ·   [ / ] a slower / faster clock   ·   Space pauses the clock",
+			"L lightning   ·   I indoors   ·   Q quality   ·   H less text   ·   F11 full screen"]))
+
+
+## 1 while `plus` is held, -1 while `minus` is, by their place on the keyboard.
+func _held(minus: Key, plus: Key) -> float:
+	return float(Input.is_physical_key_pressed(plus)) - float(Input.is_physical_key_pressed(minus))
+
+
+## Steps the clock's pace along PACES; from a pace between two, to the nearer
+## one in that direction.
+func _step_pace(step: int) -> void:
+	var index := PACES.bsearch(sky.time_scale)
+	if step < 0 or (index < PACES.size() and is_equal_approx(PACES[index], sky.time_scale)):
+		index += step
+	sky.time_scale = PACES[clampi(index, 0, PACES.size() - 1)]

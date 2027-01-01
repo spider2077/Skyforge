@@ -159,12 +159,17 @@ Compatibility renderer the sky stays black.
    WorldEnvironment, sun or moon, it makes its own.
 
 Open `addons/skyforge/demo/demo.tscn` to try it:
+- `W` `A` `S` `D` or the arrow keys move, `Shift` runs and the mouse looks;
+  after `Esc`, a click takes the mouse back;
 - `1` to `0`, `-` and `=` pick a weather (the last three are light, moderate
   and heavy snow);
+- `T` and `Shift`+`T` move the time an hour, `[` and `]` slow and speed the
+  clock, and `Space` pauses it;
 - `Q` steps through the quality settings;
-- `T` moves the time;
-- `L` strikes lightning;
-- `I` goes indoors.
+- `L` strikes lightning and `I` goes indoors;
+- `H` shows less text, then none, and `F11` toggles full screen.
+
+The text on screen also shows the frame rate and the GPU time of a frame.
 
 For an AI agent or a script running the demo beside someone at work, add the
 user argument `--agent-run`. The demo then never captures the mouse, plays at
