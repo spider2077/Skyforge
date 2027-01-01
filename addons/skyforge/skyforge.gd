@@ -14,7 +14,7 @@ extends Node3D
 ##
 ## It uses the WorldEnvironment, Sun and Moon you point it at, or makes its own.
 ## Read the README for materials that get wet or snowy (global shader
-## parameters skyforge_wind, skyforge_wetness and skyforge_snow).
+## parameters skyforge_wind, skyforge_wetness, skyforge_snow and skyforge_rain).
 
 ## Emitted at dusk (true) and at dawn (false), for street lamps and windows.
 signal night_changed(is_night: bool)
@@ -88,6 +88,7 @@ const _BILLOW_SIZE := 14.0
 const GLOBAL_WIND := &"skyforge_wind"
 const GLOBAL_WETNESS := &"skyforge_wetness"
 const GLOBAL_SNOW := &"skyforge_snow"
+const GLOBAL_RAIN := &"skyforge_rain"
 ## The night sky's own glow (airglow and starlight), linear radiance in the sky
 ## model's units: the floor of a moonless sky, near neutral, a touch blue.
 const NIGHT_GLOW := Vector3(0.005, 0.0055, 0.0068)
@@ -1416,24 +1417,29 @@ func _update_sky(sun_dir: Vector3, moon_dir: Vector3, illumination: float, eleva
 	m.set_shader_parameter(&"flash_direction", _flash_direction)
 
 
-func _update_globals(_state: _Preset) -> void:
+func _update_globals(state: _Preset) -> void:
 	_set_global(GLOBAL_WIND, RenderingServer.GLOBAL_VAR_TYPE_VEC4,
 			Vector4(wind_direction.x, wind_direction.z, wind_strength, gust))
 	_set_global(GLOBAL_WETNESS, RenderingServer.GLOBAL_VAR_TYPE_FLOAT, weather.wetness)
 	_set_global(GLOBAL_SNOW, RenderingServer.GLOBAL_VAR_TYPE_FLOAT, weather.snow_cover)
+	# The rain falling now, hail counted half as the wetness counts it: the
+	# puddles' ripples follow it, where the wetness lags for hours.
+	_set_global(GLOBAL_RAIN, RenderingServer.GLOBAL_VAR_TYPE_FLOAT, clampf(state.rain + state.hail * 0.5, 0.0, 1.0))
 
 
-static var _globals_added: Dictionary = {}
+## The value each global shader parameter was last set to; a global not in it
+## has not been set yet.
+static var _global_values: Dictionary = {}
 
 
 ## Sets a global shader parameter, adding it the first time unless the project
 ## already declares it (Project Settings > Shader Globals).
 static func _set_global(param: StringName, type: int, value: Variant) -> void:
-	if not _globals_added.has(param):
-		_globals_added[param] = true
-		if not ProjectSettings.has_setting("shader_globals/" + String(param)):
-			RenderingServer.global_shader_parameter_add(param, type, value)
-			return
+	var first := not _global_values.has(param)
+	_global_values[param] = value
+	if first and not ProjectSettings.has_setting("shader_globals/" + String(param)):
+		RenderingServer.global_shader_parameter_add(param, type, value)
+		return
 	RenderingServer.global_shader_parameter_set(param, value)
 
 

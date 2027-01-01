@@ -8,7 +8,9 @@ extends Node
 ## and at night none is lost up in the cloud layer; a thunderstorm brings
 ## rain, hides the sun and thickens the fog, and its hail falls and stays
 ## down; a fog drifts and breathes about its own mean, and at fog_patches 0
-## stays even and still; indoors the rain stops and the sound is muffled;
+## stays even and still; indoors the rain stops and the sound is muffled; the
+## rain global ends with the rain while the ground stays wet, and the plugin
+## declares and Skyforge sets every global the ground include reads;
 ## lightning reports its strike; the weather sounds are synthesized and
 ## loop; the moon light
 ## turns back smoothly after a flash; nothing steps as the moon sets; the
@@ -208,6 +210,28 @@ func run_test() -> Array:
 	_expect(bus >= 0 and AudioServer.is_bus_effect_enabled(bus, 0), "the weather sound is not muffled indoors")
 	sky.set_indoors(false)
 	_expect(not AudioServer.is_bus_effect_enabled(bus, 0), "the weather sound stays muffled outdoors")
+
+	# The puddles' ripples follow the rain falling now, not the wetness: the
+	# rain global ends with the rain, though the ground stays soaked.
+	sky.weather.wetness = 1.0
+	sky._process(0.0)
+	var rain_now: Variant = _Skyforge._global_values.get(_Skyforge.GLOBAL_RAIN)
+	_expect(rain_now is float and rain_now > 0.9, "in a thunderstorm the rain global is %s" % [rain_now])
+	sky.set_weather_now(&"clear")
+	sky._process(0.0)
+	rain_now = _Skyforge._global_values.get(_Skyforge.GLOBAL_RAIN)
+	_expect(rain_now is float and rain_now == 0.0 and sky.weather.wetness > 0.9,
+			"after the rain the rain global is %s, the wetness %.2f" % [rain_now, sky.weather.wetness])
+	# Every global the ground include reads is declared by the plugin (a
+	# material reading one the editor lacks does not compile) and set by Skyforge.
+	var include := FileAccess.get_file_as_string("res://addons/skyforge/shaders/skyforge_surface.gdshaderinc")
+	var declared: Dictionary = (load("res://addons/skyforge/plugin.gd") as Script).get_script_constant_map()["GLOBALS"]
+	var read := RegEx.create_from_string("global uniform \\w+ (\\w+);").search_all(include)
+	_expect(read.size() >= 4, "the ground include reads %d globals" % read.size())
+	for found in read:
+		var global_name := found.get_string(1)
+		_expect(declared.has(global_name) and _Skyforge._global_values.has(StringName(global_name)),
+				"the ground include reads %s, which the plugin does not declare or Skyforge does not set" % global_name)
 
 	sky.set_weather_now(&"dust_storm")
 	await get_tree().process_frame

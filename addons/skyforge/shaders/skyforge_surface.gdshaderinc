@@ -16,6 +16,8 @@
 global uniform vec4 skyforge_wind;
 global uniform float skyforge_wetness;
 global uniform float skyforge_snow;
+// Rain falling now, 0 to 1: the ground stays wet after it stops.
+global uniform float skyforge_rain;
 
 // A hash without sin(): sin of large world coordinates loses precision on
 // the GPU and shows as square blocks far from the origin (Hoskins' hash12).
@@ -32,20 +34,30 @@ float _sf_noise(vec2 p) {
 	return mix(mix(_sf_hash(i), _sf_hash(i + vec2(1, 0)), f.x), mix(_sf_hash(i + vec2(0, 1)), _sf_hash(i + vec2(1, 1)), f.x), f.y);
 }
 
-// Expanding rings where drops land: a tangent-space normal offset.
-vec2 _sf_ripples(vec2 p, float time) {
+// Expanding rings where drops land: a tangent-space normal offset. A drop
+// lands in each cell once a cycle (about 1.1 s), or not, by a chance that
+// grows with the rain: a few in drizzle, all in a downpour, none once the
+// rain stops.
+vec2 _sf_ripples(vec2 p, float time, float rain) {
 	vec2 offset = vec2(0.0);
+	float chance = clamp(rain * 1.5, 0.0, 1.0);
+	if (chance <= 0.0) {
+		return offset;
+	}
 	for (int layer = 0; layer < 2; layer++) {
 		vec2 q = p * (3.0 + float(layer) * 1.7) + float(layer) * 7.3;
 		vec2 cell = floor(q);
 		vec2 f = fract(q);
 		float h = _sf_hash(cell + float(layer) * 13.0);
 		vec2 centre = vec2(_sf_hash(cell + 3.1), _sf_hash(cell + 5.7)) * 0.6 + 0.2;
-		float t = fract(time * 0.9 + h);
+		float cycle = time * 0.9 + h;
+		float t = fract(cycle);
+		// Whether this cycle's drop lands here, drawn afresh each cycle.
+		float lands = step(_sf_hash(cell + vec2(floor(cycle) * 0.37, float(layer) * 29.0)), chance);
 		vec2 d = f - centre;
 		float r = length(d);
 		float ring = sin((r - t * 0.45) * 60.0) * smoothstep(0.0, 0.05, t * 0.45 - r + 0.05) * (1.0 - t) * smoothstep(0.45, 0.0, r);
-		offset += normalize(d + 1e-4) * ring * 0.5;
+		offset += normalize(d + 1e-4) * ring * 0.5 * lands;
 	}
 	return offset;
 }
@@ -66,9 +78,9 @@ void skyforge_weather(inout vec3 albedo, inout float roughness, inout vec3 norma
 	specular = mix(specular, 0.5, max(film, puddle));
 	vec3 flat_normal = vec3(0.5, 0.5, 1.0);
 	normal_map = mix(normal_map, flat_normal, puddle * 0.9);
-	// Rain ripples in the puddles while it rains (wind z = strength is not rain;
-	// wetness rising is the sign, so ripples show while the ground is soaked).
-	vec2 ripple = _sf_ripples(world_position.xz, time) * puddle * smoothstep(0.6, 1.0, wet);
+	// Rain ripples in the puddles, as many as the rain brings: none once it
+	// stops, though the ground stays wet for hours.
+	vec2 ripple = _sf_ripples(world_position.xz, time, skyforge_rain) * puddle;
 	normal_map.xy += ripple * 0.5;
 	// Snow: settles on surfaces facing up, thinly at first. The wind drifts
 	// it, so a light cover lies in patches metres wide, with bare ground

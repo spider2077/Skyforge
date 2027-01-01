@@ -33,3 +33,7 @@ skyforge_snow={
 "type": "float",
 "value": 0.0
 }
+skyforge_rain={
+"type": "float",
+"value": 0.0
+}

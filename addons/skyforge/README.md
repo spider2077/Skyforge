@@ -279,7 +279,7 @@ light, or to pass it to a shader as a `Vector3`.
 
 ### Shader globals
 
-Skyforge sets three global shader parameters every frame. A material can use
+Skyforge sets four global shader parameters every frame. A material can use
 them for wet or snowy ground and swaying plants:
 
 | Name | Type | What it holds |
@@ -287,10 +287,14 @@ them for wet or snowy ground and swaying plants:
 | `skyforge_wind` | vec4 | x and y: wind direction on the ground; z: strength 0 to 1; w: gust 0 to 1 |
 | `skyforge_wetness` | float | ground wetness, 0 to 1 |
 | `skyforge_snow` | float | snow cover, 0 to 1 |
+| `skyforge_rain` | float | rain falling now, 0 to 1 (hail counts half); the ground stays wet after it stops |
 
 Declare them as `global uniform float skyforge_wetness;` and so on. Skyforge
 adds them at run time. To use them in the editor too, add them under **Project
-Settings > Shader Globals**.
+Settings > Shader Globals**. Enabling the plugin declares them, and with the
+plugin on, the editor declares any that are missing each time it opens.
+0.4.3 added `skyforge_rain`, which `skyforge_surface.gdshaderinc` reads: in
+the editor, a material that includes it compiles only once it is declared.
 
 ## Quality
 
@@ -347,7 +351,7 @@ To measure your own scene, turn on
 
 `shaders/skyforge_surface.gdshaderinc` gives any spatial shader:
 - wet ground that darkens and turns glossy;
-- puddles in the low spots of flat ground, with rain ripples;
+- puddles in the low spots of flat ground, with ripples while it rains;
 - snow that settles on surfaces facing up.
 
 It reads the shader globals below. `shaders/skyforge_ground_example.gdshader`

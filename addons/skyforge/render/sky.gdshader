@@ -1099,6 +1099,11 @@ vec4 rain_shafts(vec3 origin, vec3 eye, vec3 light_color, float jitter) {
 	if ((rain < 0.01 && towers < 0.01) || eye.y < -0.02 || eye.y > 0.35) {
 		return vec4(0.0);
 	}
+	// Rays over 20 degrees up (eye.y 0.35) are not marched, so the shafts fade
+	// out below that, from 12 degrees up. Cut off at full strength they ended
+	// in a hard line across the sky, the rain's veil lighter below it: at 20
+	// degrees a ray still runs some 3 km through the rain under a base 1500 m up.
+	float fade_up = 1.0 - smoothstep(0.2, 0.35, eye.y);
 	float transmittance = 1.0;
 	vec3 light = vec3(0.0);
 	vec3 veil = (sky_horizon * 0.55 + light_color * 0.02);
@@ -1157,7 +1162,7 @@ vec4 rain_shafts(vec3 origin, vec3 eye, vec3 light_color, float jitter) {
 		light += transmittance * shade * (1.0 - absorb);
 		transmittance *= absorb;
 	}
-	return vec4(light, 1.0 - transmittance);
+	return vec4(light, 1.0 - transmittance) * fade_up;
 }
 
 // The Milky Way along a direction c of the turning sky: the band of the
