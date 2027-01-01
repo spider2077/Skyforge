@@ -8,6 +8,10 @@ extends Node3D
 ## none, and F11 toggles full screen. The text also shows the frame rate and
 ## the GPU time of a frame.
 ##
+## Every key goes by its place on the keyboard, named here as on a US layout,
+## so the demo plays the same on any layout, and the text names each key as
+## the layout in use labels it: on a French keyboard, Z Q S D move.
+##
 ## Started with the user argument --agent-run (after "--" on the command line),
 ## as an AI agent or a script runs it beside someone at work, the demo stays
 ## out of the way: it never captures the mouse (mouse motion still turns the
@@ -30,10 +34,9 @@ const PACES: Array[float] = [1.0, 10.0, 60.0, 240.0, 960.0, 3600.0]
 
 const NAMES: Array[StringName] = [&"clear", &"fair", &"windy", &"cloudy", &"dust_storm",
 		&"overcast", &"rain", &"thunderstorm", &"fog", &"light_snow", &"snow", &"heavy_snow"]
-## The keys that pick them, by their place on the keyboard, and their labels.
+## The keys that pick them, by their place on the keyboard.
 const WEATHER_KEYS: Array[int] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8,
 		KEY_9, KEY_0, KEY_MINUS, KEY_EQUAL]
-const WEATHER_LABELS := "1234567890-="
 
 const _Skyforge := preload("res://addons/skyforge/skyforge.gd")
 
@@ -47,6 +50,9 @@ var _yaw := 0.0
 var _pitch := 0.1
 var _gpu_ms := 0.0
 var _background := OS.get_cmdline_user_args().has(BACKGROUND_ARG)
+## Names a key for the text, given by its place on a US keyboard: by default
+## the label it bears in the layout in use.
+var _key_label: Callable = _layout_label
 
 
 func _ready() -> void:
@@ -95,16 +101,18 @@ func _unhandled_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if key == null or not key.pressed or key.echo:
 		return
-	var weather := WEATHER_KEYS.find(key.physical_keycode)
+	# By its place; by its letter only from a keyboard that gives no place, as
+	# some on-screen ones do.
+	var place := key.physical_keycode if key.physical_keycode != KEY_NONE else key.keycode
+	var weather := WEATHER_KEYS.find(place)
 	if weather >= 0:
 		sky.set_weather(NAMES[weather], 0.1)
 		return
-	match key.physical_keycode:
+	match place:
 		KEY_BRACKETLEFT:
 			_step_pace(-1)
 		KEY_BRACKETRIGHT:
 			_step_pace(1)
-	match key.keycode:
 		KEY_Q:
 			sky.quality = ((sky.quality + 1) % 4) as _Skyforge.Quality
 		KEY_T:
@@ -138,17 +146,35 @@ func _state() -> String:
 			pace, Engine.get_frames_per_second(), _gpu_ms]
 
 
-## The keys.
+## The keys, named as the layout in use labels them.
 func _help() -> String:
 	var weathers := PackedStringArray()
 	for i in NAMES.size():
-		weathers.append("%s %s" % [WEATHER_LABELS[i], String(NAMES[i]).replace("_", " ")])
+		weathers.append("%s %s" % [_key(WEATHER_KEYS[i] as Key), String(NAMES[i]).replace("_", " ")])
 	return "\n".join(PackedStringArray([
-			"WASD or the arrows move, Shift runs, the mouse looks; after Esc, a click takes the mouse back",
+			"%s%s%s%s or the arrows move, Shift runs, the mouse looks; after Esc, a click takes the mouse back"
+					% [_key(KEY_W), _key(KEY_A), _key(KEY_S), _key(KEY_D)],
 			"Weather:  " + "   ".join(weathers.slice(0, 6)),
 			"              " + "   ".join(weathers.slice(6)),
-			"T / Shift+T an hour on / back   ·   [ / ] a slower / faster clock   ·   Space pauses the clock",
-			"L lightning   ·   I indoors   ·   Q quality   ·   H less text   ·   F11 full screen"]))
+			"%s / Shift+%s an hour on / back   ·   %s / %s a slower / faster clock   ·   Space pauses the clock"
+					% [_key(KEY_T), _key(KEY_T), _key(KEY_BRACKETLEFT), _key(KEY_BRACKETRIGHT)],
+			"%s lightning   ·   %s indoors   ·   %s quality   ·   %s less text   ·   F11 full screen"
+					% [_key(KEY_L), _key(KEY_I), _key(KEY_Q), _key(KEY_H)]]))
+
+
+## A key's name in the text, given by its place on a US keyboard: its label in
+## the layout in use, or its US name where that label is not a character.
+func _key(place: Key) -> String:
+	var label: int = _key_label.call(place)
+	return String.chr(label if label > KEY_SPACE and label < KEY_SPECIAL else place)
+
+
+## The label that the key at `place` on a US keyboard bears in the layout in
+## use; the US one where there are no layouts, as when headless.
+func _layout_label(place: Key) -> Key:
+	if DisplayServer.keyboard_get_layout_count() > 0:
+		return DisplayServer.keyboard_get_label_from_physical(place)
+	return place
 
 
 ## 1 while `plus` is held, -1 while `minus` is, by their place on the keyboard.

@@ -169,7 +169,10 @@ Open `addons/skyforge/demo/demo.tscn` to try it:
 - `L` strikes lightning and `I` goes indoors;
 - `H` shows less text, then none, and `F11` toggles full screen.
 
-The text on screen also shows the frame rate and the GPU time of a frame.
+The keys go by their place on the keyboard, named here as on a US layout, so
+the demo plays the same on any layout. The text on screen names them as your
+keyboard labels them: on a French one, `Z` `Q` `S` `D` move. It also shows
+the frame rate and the GPU time of a frame.
 
 For an AI agent or a script running the demo beside someone at work, add the
 user argument `--agent-run`. The demo then never captures the mouse, plays at

@@ -49,8 +49,10 @@ Keys:
 - `L` strikes lightning and `I` goes indoors;
 - `H` shows less text, then none, and `F11` toggles full screen.
 
-The text on screen shows the time, the weather, the quality, the frame rate
-and the GPU time of a frame.
+The keys go by their place on the keyboard, named here as on a US layout, so
+the demo plays the same on any layout. The text on screen names them as your
+keyboard labels them (on a French one, `Z` `Q` `S` `D` move), and shows the
+time, the weather, the quality, the frame rate and the GPU time of a frame.
 
 ## Use it in your game
 
